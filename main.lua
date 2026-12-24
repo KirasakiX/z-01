@@ -53,6 +53,11 @@ getgenv().Z01_Config = {
 	IDLE_CHECK_WAIT = 0.05,
 	STATS_UPDATE_INTERVAL = 0.5,
 	ANTI_AFK_INTERVAL = 1200,
+
+		-- Auto Respawn ngầm
+	DEFAULT_AUTO_RESPAWN = true,
+	RESPAWN_CHECK_INTERVAL = 0.25,
+	RESPAWN_COOLDOWN = 0.6,
 }
 
 -- Dán link RAW của phần 2 (Core) vào đây để chạy 2 file riêng:
