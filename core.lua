@@ -1479,3 +1479,72 @@ task.defer(function()
 		activateAutoTickets()
 	end
 end)
+
+-- Auto Respawn chạy ngầm (không UI/Button)
+do
+	local Players = game:GetService("Players")
+	local ReplicatedStorage = game:GetService("ReplicatedStorage")
+	local CoreGui = game:GetService("CoreGui")
+
+	local LocalPlayer = Players.LocalPlayer
+	local cfg = (getgenv and type(getgenv().Z01_Config) == "table") and getgenv().Z01_Config or {}
+	local respawnEnabled = (cfg.DEFAULT_AUTO_RESPAWN ~= false)
+	local checkInterval = cfg.RESPAWN_CHECK_INTERVAL or 0.25
+	local respawnCooldown = cfg.RESPAWN_COOLDOWN or 0.6
+
+	pcall(function()
+		local parentGui = (gethui and gethui()) or CoreGui or LocalPlayer:FindFirstChild("PlayerGui")
+		local oldUi = parentGui and parentGui:FindFirstChild("Z01_AutoRespawnUI")
+		if oldUi then oldUi:Destroy() end
+	end)
+
+	if getgenv then
+		if getgenv().Z01_AutoRespawnThread then
+			pcall(function() task.cancel(getgenv().Z01_AutoRespawnThread) end)
+			getgenv().Z01_AutoRespawnThread = nil
+		end
+	end
+
+	local setPlayerModeRemote = nil
+	local function getSetPlayerMode()
+		if setPlayerModeRemote and setPlayerModeRemote.Parent then
+			return setPlayerModeRemote
+		end
+		for _, obj in ipairs(ReplicatedStorage:GetDescendants()) do
+			if obj.Name == "SetPlayerMode" and (obj:IsA("RemoteEvent") or obj:IsA("UnreliableRemoteEvent")) then
+				setPlayerModeRemote = obj
+				return obj
+			end
+		end
+		return nil
+	end
+
+	local function triggerRespawn()
+		local remote = getSetPlayerMode()
+		if remote then
+			pcall(function()
+				remote:FireServer(true)
+			end)
+		end
+	end
+
+	local thread = task.spawn(function()
+		while task.wait(checkInterval) do
+			if respawnEnabled then
+				local char = LocalPlayer.Character
+				if char then
+					local isDowned = char:GetAttribute("Downed")
+					local hum = char:FindFirstChildOfClass("Humanoid")
+					if isDowned == true or (hum and hum.Health <= 0) then
+						triggerRespawn()
+						task.wait(respawnCooldown)
+					end
+				end
+			end
+		end
+	end)
+
+	if getgenv then
+		getgenv().Z01_AutoRespawnThread = thread
+	end
+end
