@@ -1,91 +1,43 @@
--- Cách gọi trước loadstring:
--- getgenv().Z01_CONFIG_OVERRIDE = {
---     BG_IMAGE_ID = "1234567890", -- rbxassetid://..., ID số, file local, hoặc link https://... ảnh trực tiếp
---     BG_IMAGE_FILE = "z01_bg.png", -- tên file cache nếu dùng link https://...
---     BG_IMAGE_TRANSPARENCY = 0.35,
---     RAIL_COLOR = Color3.fromRGB(255, 90, 120), -- hoặc "#FF5A78" hoặc {255, 90, 120}
--- }
--- loadstring(...)()
-
-local OVERRIDE = (getgenv and getgenv().Z01_CONFIG_OVERRIDE) or {}
-
 local function resolveBackgroundAsset(val, fileName)
 	if type(val) ~= "string" and type(val) ~= "number" then return "" end
 	local s = tostring(val):match("^%s*(.-)%s*$")
 	if s == "" then return "" end
-
-	if s:find("rbxassetid://", 1, true) or s:find("rbxasset://", 1, true) then
-		return s
-	end
+	if s:find("rbxassetid://", 1, true) or s:find("rbxasset://", 1, true) then return s end
 
 	if s:find("^https?://") then
-		if not (writefile and getcustomasset) then
-			return ""
-		end
+		if not (writefile and getcustomasset) then return "" end
 		local req = request or http_request or (http and http.request) or (syn and syn.request)
 		local body = nil
 		if req then
 			local ok, res = pcall(function()
-				return req({
-					Url = s,
-					Method = "GET",
-					Headers = { ["User-Agent"] = "Roblox/WinInet" },
-				})
+				return req({ Url = s, Method = "GET", Headers = { ["User-Agent"] = "Roblox/WinInet" } })
 			end)
 			if ok and res and res.StatusCode == 200 and type(res.Body) == "string" and #res.Body > 0 then
 				body = res.Body
 			end
 		end
-		if not body then
-			pcall(function() body = game:HttpGet(s) end)
-		end
+		if not body then pcall(function() body = game:HttpGet(s) end) end
 		if not body or #body == 0 then return "" end
 
-		local ext = s:match("%.([a-zA-Z0-9]+)[%?#]?.*$")
-		local targetFile = fileName
-		if not targetFile or targetFile == "" then
-			targetFile = ext and ("z01_bg." .. string.lower(ext)) or "z01_bg.png"
-		end
-
-		local okWrite = pcall(writefile, targetFile, body)
-		if not okWrite then return "" end
+		local ext = body:sub(1, 8):find("PNG") and "png" or "jpg"
+		local targetFile = (fileName and fileName ~= "" and fileName) or ("z01_bg." .. ext)
+		if not pcall(writefile, targetFile, body) then return "" end
 
 		local okAsset, asset = pcall(getcustomasset, targetFile)
-		return (okAsset and type(asset) == "string") and asset or ""
+		if okAsset and type(asset) == "string" and asset ~= "" then return asset end
+		warn("[Z01-BG] getcustomasset fail:", tostring(asset))
+		return ""
 	end
 
 	local digits = s:match("%d+")
 	return digits and ("rbxassetid://" .. digits) or ""
 end
 
-local function normalizeColor3(val, fallback)
-	if typeof and typeof(val) == "Color3" then
-		return val
-	end
-	if type(val) == "table" then
-		local r = tonumber(val.R or val.r or val[1]) or 130
-		local g = tonumber(val.G or val.g or val[2]) or 232
-		local b = tonumber(val.B or val.b or val[3]) or 255
-		if r <= 1 and g <= 1 and b <= 1 then
-			return Color3.new(r, g, b)
-		end
-		return Color3.fromRGB(math.clamp(r, 0, 255), math.clamp(g, 0, 255), math.clamp(b, 0, 255))
-	end
-	if type(val) == "string" then
-		local hex = val:gsub("#", "")
-		if #hex == 6 and hex:match("^%x+$") then
-			return Color3.fromRGB(
-				tonumber(hex:sub(1, 2), 16),
-				tonumber(hex:sub(3, 4), 16),
-				tonumber(hex:sub(5, 6), 16)
-			)
-		end
-	end
-	return fallback
-end
-
-local RAW_BG = OVERRIDE.BG_IMAGE_ID or OVERRIDE.UI_IMAGE_ID or OVERRIDE.BG_ID or ""
-local RESOLVED_BG = resolveBackgroundAsset(RAW_BG, OVERRIDE.BG_IMAGE_FILE)
+local OVERRIDE = (getgenv and getgenv().Z01_CONFIG_OVERRIDE) or {}
+local RESOLVED_BG = resolveBackgroundAsset(
+	OVERRIDE.BG_IMAGE_ID or OVERRIDE.UI_IMAGE_ID or OVERRIDE.BG_ID or "",
+	OVERRIDE.BG_IMAGE_FILE
+)
 
 local CONFIG = {
 	SCRIPT_NAME = "Z-01 HUB",
@@ -278,15 +230,25 @@ CardStroke.Parent = Card
 local CardBgImage = Instance.new("ImageLabel")
 CardBgImage.Name = "CustomBackground"
 CardBgImage.Size = UDim2.new(1, 0, 1, 0)
-CardBgImage.Position = UDim2.new(0, 0, 0, 0)
 CardBgImage.BackgroundTransparency = 1
 CardBgImage.Image = CONFIG.BG_IMAGE_ID
 CardBgImage.ImageTransparency = CONFIG.BG_IMAGE_TRANSPARENCY
 CardBgImage.ScaleType = Enum.ScaleType.Crop
 CardBgImage.Visible = CONFIG.BG_IMAGE_ID ~= ""
-CardBgImage.ZIndex = 10
+CardBgImage.ZIndex = 11
 CardBgImage.Parent = Card
 Instance.new("UICorner", CardBgImage).CornerRadius = UDim.new(0, 14)
+
+local HeaderBg = Instance.new("Frame")
+HeaderBg.Name = "HubTitleBackground"
+HeaderBg.Position = UDim2.new(0, 16, 0, 4)
+HeaderBg.Size = UDim2.new(1, -20, 0, 34)
+HeaderBg.BackgroundColor3 = C_BG
+HeaderBg.BackgroundTransparency = 0
+HeaderBg.BorderSizePixel = 0
+HeaderBg.ZIndex = 13
+HeaderBg.Parent = Card
+Instance.new("UICorner", HeaderBg).CornerRadius = UDim.new(0, 10)
 
 local Rail = Instance.new("Frame")
 Rail.Name = "LeftRail"
