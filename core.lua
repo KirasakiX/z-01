@@ -5,22 +5,28 @@ local function resolveBackgroundAsset(val, fileName)
 	if s:find("rbxassetid://", 1, true) or s:find("rbxasset://", 1, true) then return s end
 
 	if s:find("^https?://") then
-		if not (writefile and getcustomasset) then return "" end
-		local req = request or http_request or (http and http.request) or (syn and syn.request)
+		if type(writefile) ~= "function" or type(getcustomasset) ~= "function" then return "" end
+
+		local targetFile = (type(fileName) == "string") and fileName:match("^%s*(.-)%s*$") or ""
+		if targetFile == "" then
+			return ""
+		end
+
+		local req = (type(request) == "function" and request)
+			or (type(http_request) == "function" and http_request)
+			or (http and type(http.request) == "function" and http.request)
+			or (syn and type(syn.request) == "function" and syn.request)
+
 		local body = nil
 		if req then
-			local ok, res = pcall(function()
-				return req({ Url = s, Method = "GET", Headers = { ["User-Agent"] = "Roblox/WinInet" } })
-			end)
-			if ok and res and res.StatusCode == 200 and type(res.Body) == "string" and #res.Body > 0 then
+			local ok, res = pcall(req, { Url = s, Method = "GET", Headers = { ["User-Agent"] = "Roblox/WinInet" } })
+			if ok and type(res) == "table" and res.StatusCode == 200 and type(res.Body) == "string" and #res.Body > 0 then
 				body = res.Body
 			end
 		end
 		if not body then pcall(function() body = game:HttpGet(s) end) end
 		if not body or #body == 0 then return "" end
 
-		local ext = body:sub(1, 8):find("PNG") and "png" or "jpg"
-		local targetFile = (fileName and fileName ~= "" and fileName) or ("z01_bg." .. ext)
 		if not pcall(writefile, targetFile, body) then return "" end
 
 		local okAsset, asset = pcall(getcustomasset, targetFile)
