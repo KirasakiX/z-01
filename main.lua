@@ -1,20 +1,59 @@
 -- Cách gọi trước loadstring:
 -- getgenv().Z01_CONFIG_OVERRIDE = {
---     BG_IMAGE_ID = "rbxassetid://1234567890", -- hoặc số "1234567890"
+--     BG_IMAGE_ID = "1234567890", -- rbxassetid://..., ID số, file local, hoặc link https://... ảnh trực tiếp
+--     BG_IMAGE_FILE = "z01_bg.png", -- tên file cache nếu dùng link https://...
+--     BG_IMAGE_TRANSPARENCY = 0.35,
 --     RAIL_COLOR = Color3.fromRGB(255, 90, 120), -- hoặc "#FF5A78" hoặc {255, 90, 120}
 -- }
 -- loadstring(...)()
 
 local OVERRIDE = (getgenv and getgenv().Z01_CONFIG_OVERRIDE) or {}
 
-local function normalizeAssetId(val)
+local function resolveBackgroundAsset(val, fileName)
 	if type(val) ~= "string" and type(val) ~= "number" then return "" end
-	local s = tostring(val)
-	s = s:match("^%s*(.-)%s*$")
+	local s = tostring(val):match("^%s*(.-)%s*$")
 	if s == "" then return "" end
-	if s:find("rbxassetid://", 1, true) or s:find("rbxasset://", 1, true) or s:find("http", 1, true) then
+
+	if s:find("rbxassetid://", 1, true) or s:find("rbxasset://", 1, true) then
 		return s
 	end
+
+	if s:find("^https?://") then
+		if not (writefile and getcustomasset) then
+			return ""
+		end
+		local req = request or http_request or (http and http.request) or (syn and syn.request)
+		local body = nil
+		if req then
+			local ok, res = pcall(function()
+				return req({
+					Url = s,
+					Method = "GET",
+					Headers = { ["User-Agent"] = "Roblox/WinInet" },
+				})
+			end)
+			if ok and res and res.StatusCode == 200 and type(res.Body) == "string" and #res.Body > 0 then
+				body = res.Body
+			end
+		end
+		if not body then
+			pcall(function() body = game:HttpGet(s) end)
+		end
+		if not body or #body == 0 then return "" end
+
+		local ext = s:match("%.([a-zA-Z0-9]+)[%?#]?.*$")
+		local targetFile = fileName
+		if not targetFile or targetFile == "" then
+			targetFile = ext and ("z01_bg." .. string.lower(ext)) or "z01_bg.png"
+		end
+
+		local okWrite = pcall(writefile, targetFile, body)
+		if not okWrite then return "" end
+
+		local okAsset, asset = pcall(getcustomasset, targetFile)
+		return (okAsset and type(asset) == "string") and asset or ""
+	end
+
 	local digits = s:match("%d+")
 	return digits and ("rbxassetid://" .. digits) or ""
 end
@@ -45,6 +84,9 @@ local function normalizeColor3(val, fallback)
 	return fallback
 end
 
+local RAW_BG = OVERRIDE.BG_IMAGE_ID or OVERRIDE.UI_IMAGE_ID or OVERRIDE.BG_ID or ""
+local RESOLVED_BG = resolveBackgroundAsset(RAW_BG, OVERRIDE.BG_IMAGE_FILE)
+
 local CONFIG = {
 	SCRIPT_NAME = "Z-01 HUB",
 	SCRIPT_TAG = "PREMIUM",
@@ -61,7 +103,7 @@ local CONFIG = {
 	DISCORD_BTN_TEXT = "DISCORD",
 	DISCORD_INVITE = "https://discord.gg/jGYuauywVy",
 
-	BG_IMAGE_ID = normalizeAssetId(OVERRIDE.BG_IMAGE_ID or OVERRIDE.UI_IMAGE_ID or OVERRIDE.BG_ID or ""),
+	BG_IMAGE_ID = RESOLVED_BG,
 	BG_IMAGE_TRANSPARENCY = tonumber(OVERRIDE.BG_IMAGE_TRANSPARENCY) or 0.35,
 	RAIL_COLOR_OVERRIDE = OVERRIDE.RAIL_COLOR or OVERRIDE.BAR_COLOR or OVERRIDE.RAIL_COLOR3,
 
@@ -233,7 +275,6 @@ CardStroke.Transparency = 0.15
 CardStroke.Color = C_RAIL
 CardStroke.Parent = Card
 
--- Ảnh nền UI (chỉ áp dụng cho Card, KHÔNG đặt bên trong Header/TitleBg để giữ nguyên nền tên hub)
 local CardBgImage = Instance.new("ImageLabel")
 CardBgImage.Name = "CustomBackground"
 CardBgImage.Size = UDim2.new(1, 0, 1, 0)
@@ -247,7 +288,6 @@ CardBgImage.ZIndex = 10
 CardBgImage.Parent = Card
 Instance.new("UICorner", CardBgImage).CornerRadius = UDim.new(0, 14)
 
--- Thanh dài bên trái (đổi màu qua RAIL_COLOR)
 local Rail = Instance.new("Frame")
 Rail.Name = "LeftRail"
 Rail.Size = UDim2.new(0, 4, 1, -14)
@@ -258,7 +298,6 @@ Rail.ZIndex = 14
 Rail.Parent = Card
 Instance.new("UICorner", Rail).CornerRadius = UDim.new(1, 0)
 
--- Khung nền cố định cho phần tên hub (không bị ảnh nền UI đè/đổi)
 local HeaderBg = Instance.new("Frame")
 HeaderBg.Name = "HubTitleBackground"
 HeaderBg.Position = UDim2.new(0, 16, 0, 4)
@@ -734,7 +773,6 @@ end
 applyHeaderLayoutState(false)
 MinBtn.MouseButton1Click:Connect(toggleMinimize)
 
--- Hop Server (tích hợp từ file 1)
 local isHopping = false
 local function hopServer3Plus()
 	if isHopping then return end
