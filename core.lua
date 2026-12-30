@@ -1,7 +1,48 @@
-local DEFAULT_CONFIG = {
+local function resolveBackgroundAsset(val, fileName)
+	if type(val) ~= "string" and type(val) ~= "number" then return "" end
+	local s = tostring(val):match("^%s*(.-)%s*$")
+	if s == "" then return "" end
+	if s:find("rbxassetid://", 1, true) or s:find("rbxasset://", 1, true) then return s end
+
+	if s:find("^https?://") then
+		if not (writefile and getcustomasset) then return "" end
+		local req = request or http_request or (http and http.request) or (syn and syn.request)
+		local body = nil
+		if req then
+			local ok, res = pcall(function()
+				return req({ Url = s, Method = "GET", Headers = { ["User-Agent"] = "Roblox/WinInet" } })
+			end)
+			if ok and res and res.StatusCode == 200 and type(res.Body) == "string" and #res.Body > 0 then
+				body = res.Body
+			end
+		end
+		if not body then pcall(function() body = game:HttpGet(s) end) end
+		if not body or #body == 0 then return "" end
+
+		local ext = body:sub(1, 8):find("PNG") and "png" or "jpg"
+		local targetFile = (fileName and fileName ~= "" and fileName) or ("z01_bg." .. ext)
+		if not pcall(writefile, targetFile, body) then return "" end
+
+		local okAsset, asset = pcall(getcustomasset, targetFile)
+		if okAsset and type(asset) == "string" and asset ~= "" then return asset end
+		warn("[Z01-BG] getcustomasset fail:", tostring(asset))
+		return ""
+	end
+
+	local digits = s:match("%d+")
+	return digits and ("rbxassetid://" .. digits) or ""
+end
+
+local OVERRIDE = (getgenv and getgenv().Z01_CONFIG_OVERRIDE) or {}
+local RESOLVED_BG = resolveBackgroundAsset(
+	OVERRIDE.BG_IMAGE_ID or OVERRIDE.UI_IMAGE_ID or OVERRIDE.BG_ID or "",
+	OVERRIDE.BG_IMAGE_FILE
+)
+
+local CONFIG = {
 	SCRIPT_NAME = "Z-01 HUB",
 	SCRIPT_TAG = "PREMIUM",
-	VERSION = "1.0.0",
+	SCRIPT_VERSION = "v1.4",
 	TOGGLE_OFF_TEXT = "AUTO TICKETS : OFF",
 	TOGGLE_ON_TEXT = "AUTO TICKETS : ON",
 	ANTILAG_OFF_TEXT = "ANTI LAG : OFF",
@@ -10,13 +51,13 @@ local DEFAULT_CONFIG = {
 	VISION_ON_TEXT = "CLEAR VISION : ON",
 	ESP_OFF_TEXT = "ESP PLAYER / NEXTBOT : OFF",
 	ESP_ON_TEXT = "ESP PLAYER / NEXTBOT : ON",
+	HOP_BTN_TEXT = "Hop Sever",
 	DISCORD_BTN_TEXT = "DISCORD",
-	DISCORD_INVITE = "https://discord.gg",
+	DISCORD_INVITE = "https://discord.gg/jGYuauywVy",
 
-	DEFAULT_AUTO_TICKETS = false,
-	DEFAULT_ANTI_LAG = false,
-	DEFAULT_CLEAR_VISION = false,
-	DEFAULT_ESP = false,
+	BG_IMAGE_ID = RESOLVED_BG,
+	BG_IMAGE_TRANSPARENCY = tonumber(OVERRIDE.BG_IMAGE_TRANSPARENCY) or 0.35,
+	RAIL_COLOR_OVERRIDE = OVERRIDE.RAIL_COLOR or OVERRIDE.BAR_COLOR or OVERRIDE.RAIL_COLOR3,
 
 	UI_NAME = "AutoTicketsUI",
 	BASE_FOLDER_NAME = "Z01_SafeZone",
@@ -30,41 +71,50 @@ local DEFAULT_CONFIG = {
 	BASE_TWEEN_SPEED = 120,
 	CHAR_OFFSET_Y = 4.2,
 
+	TARGET_WALKSPEED = 30,
+
 	TICKET_SAFE_MIN_DIST = 45,
 	FARM_DANGER_RADIUS = 38,
-	TARGET_COOLDOWN_SEC = 8.0,
+	TARGET_COOLDOWN_SEC = 4.0,
+	TICKET_MAX_WAIT = 2.2,
+	TICKET_STEP_WAIT = 0.02,
+	TICKET_HOLD_PULSE = 0.02,
+	TICKET_TELE_OFFSET_Y = 0.4,
+	RETURN_BASE_AFTER_TICKET = false,
+	BASE_HOP_DURATION = 0.45,
 
-	TICKET_MAX_WAIT = 0.32,
-	TICKET_STEP_WAIT = 0.025,
-	TICKET_HOLD_PULSE = 0.06,
+	CAM_LOCK_ENABLED = true,
+	CAM_LOCK_LERP = 0.36,
+	CAM_HEIGHT_OFFSET = 1.6,
 
 	ELF_SPAWN_DELAY = 0.45,
 	ELF_TWEEN_SPEED = 720,
 	ELF_MAX_TRY_SECONDS = 4.5,
+	ELF_WASD_PULSE_HOLD = 0.05,
+	ELF_WASD_PULSE_GAP = 0.02,
+	ELF_JUMP_INTERVAL = 0.22,
+	ELF_CROUCH_HOLD = 0.08,
 
-	IDLE_CHECK_WAIT = 0.05,
+	AUTO_RESPAWN = true,
+	RESPAWN_CHECK_INTERVAL = 0.25,
+	RESPAWN_COOLDOWN = 0.6,
+
+	IDLE_CHECK_WAIT = 0.03,
 	STATS_UPDATE_INTERVAL = 0.5,
 	ANTI_AFK_INTERVAL = 1200,
 }
-
-local CONFIG = {}
-local userCfg = (getgenv and type(getgenv().Z01_Config) == "table") and getgenv().Z01_Config or {}
-for k, v in pairs(DEFAULT_CONFIG) do
-	if userCfg[k] ~= nil then
-		CONFIG[k] = userCfg[k]
-	else
-		CONFIG[k] = v
-	end
-end
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local Stats = game:GetService("Stats")
 local HttpService = game:GetService("HttpService")
+local TeleportService = game:GetService("TeleportService")
 local VirtualUser = game:GetService("VirtualUser")
 local TweenService = game:GetService("TweenService")
 local Lighting = game:GetService("Lighting")
 local Workspace = game:GetService("Workspace")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local CoreGui = game:GetService("CoreGui")
 
 local VirtualInputManager = nil
 pcall(function()
@@ -86,6 +136,11 @@ for _, oldName in ipairs({ "AutoTicketsUI", CONFIG.UI_NAME }) do
 	local g = PlayerGui:FindFirstChild(oldName)
 	if g then g:Destroy() end
 end
+pcall(function()
+	local parentGui = (gethui and gethui()) or CoreGui or PlayerGui
+	local oldRespawnUi = parentGui and parentGui:FindFirstChild("Z01_AutoRespawnUI")
+	if oldRespawnUi then oldRespawnUi:Destroy() end
+end)
 for _, oldFolder in ipairs({ "VelaSkyBases", "VelaUndergroundBase", "VelaSquareBase", CONFIG.BASE_FOLDER_NAME }) do
 	local f = Workspace:FindFirstChild(oldFolder) or (Workspace.CurrentCamera and Workspace.CurrentCamera:FindFirstChild(oldFolder))
 	if f then f:Destroy() end
@@ -93,13 +148,15 @@ end
 clearESP()
 
 if getgenv then
-	if getgenv().VelaAntiAfkConn then
-		pcall(function() getgenv().VelaAntiAfkConn:Disconnect() end)
-		getgenv().VelaAntiAfkConn = nil
+	for _, key in ipairs({ "VelaAntiAfkConn", "Z01_ESP_Conn", "Z01_Speed_Conn", "Z01_CamLock_Conn" }) do
+		if getgenv()[key] then
+			pcall(function() getgenv()[key]:Disconnect() end)
+			getgenv()[key] = nil
+		end
 	end
-	if getgenv().Z01_ESP_Conn then
-		pcall(function() getgenv().Z01_ESP_Conn:Disconnect() end)
-		getgenv().Z01_ESP_Conn = nil
+	if getgenv().Z01_AutoRespawnThread then
+		pcall(function() task.cancel(getgenv().Z01_AutoRespawnThread) end)
+		getgenv().Z01_AutoRespawnThread = nil
 	end
 	getgenv().VelaAntiAfkConn = LocalPlayer.Idled:Connect(function()
 		pcall(function()
@@ -116,29 +173,54 @@ else
 	end)
 end
 
+local function z01_toColor3(val, fallback)
+	if typeof and typeof(val) == "Color3" then
+		return val
+	end
+	if type(val) == "table" then
+		local r = tonumber(val.R or val.r or val[1]) or 130
+		local g = tonumber(val.G or val.g or val[2]) or 232
+		local b = tonumber(val.B or val.b or val[3]) or 255
+		if r <= 1 and g <= 1 and b <= 1 then
+			return Color3.new(r, g, b)
+		end
+		return Color3.fromRGB(math.clamp(r, 0, 255), math.clamp(g, 0, 255), math.clamp(b, 0, 255))
+	end
+	if type(val) == "string" then
+		local hex = val:gsub("#", "")
+		if #hex == 6 and hex:match("^%x+$") then
+			return Color3.fromRGB(
+				tonumber(hex:sub(1, 2), 16),
+				tonumber(hex:sub(3, 4), 16),
+				tonumber(hex:sub(5, 6), 16)
+			)
+		end
+	end
+	return fallback
+end
+
 local C_BG = Color3.fromRGB(11, 15, 24)
 local C_PANEL = Color3.fromRGB(19, 25, 38)
 local C_PANEL_DARK = Color3.fromRGB(15, 20, 31)
-
 local C_GOLD = Color3.fromRGB(255, 214, 96)
 local C_GOLD_FILL = Color3.fromRGB(82, 62, 18)
-
 local C_ICE = Color3.fromRGB(130, 232, 255)
 local C_ICE_FILL = Color3.fromRGB(24, 62, 82)
-
 local C_GRAY_STATUS = Color3.fromRGB(132, 142, 158)
-local C_DISCORD_BG = Color3.fromRGB(88, 101, 242)
-local C_DISCORD_BORDER = Color3.fromRGB(210, 222, 255)
+local C_DISCORD_BG = Color3.fromRGB(78, 92, 204)
+local C_DISCORD_BORDER = Color3.fromRGB(138, 154, 230)
 local C_SNOW = Color3.fromRGB(245, 250, 255)
 local C_SUB = Color3.fromRGB(145, 165, 192)
+local C_VER = Color3.fromRGB(112, 128, 152)
+local C_RAIL = z01_toColor3(CONFIG and CONFIG.RAIL_COLOR_OVERRIDE, C_ICE)
 
 local function colorToHex(c)
 	return string.format("#%02X%02X%02X", math.round(c.R * 255), math.round(c.G * 255), math.round(c.B * 255))
 end
 
 local HOME_POS = UDim2.new(0, 16, 0, 82)
-local EXPANDED_SIZE = UDim2.new(0, 296, 0, 242)
-local COLLAPSED_SIZE = UDim2.new(0, 276, 0, 42)
+local EXPANDED_SIZE = UDim2.new(0, 296, 0, 278)
+local COLLAPSED_SIZE = UDim2.new(0, 286, 0, 42)
 
 local ScreenGui = Instance.new("ScreenGui")
 ScreenGui.Name = CONFIG.UI_NAME
@@ -155,7 +237,7 @@ Card.AnchorPoint = Vector2.new(0, 0)
 Card.Position = UDim2.new(0, -340, 0, HOME_POS.Y.Offset)
 Card.Size = EXPANDED_SIZE
 Card.BackgroundColor3 = C_BG
-Card.BackgroundTransparency = 0.04
+Card.BackgroundTransparency = CONFIG.BG_IMAGE_ID ~= "" and 0.25 or 0.04
 Card.BorderSizePixel = 0
 Card.ClipsDescendants = true
 Card.ZIndex = 10
@@ -168,46 +250,113 @@ CardCorner.Parent = Card
 local CardStroke = Instance.new("UIStroke")
 CardStroke.Thickness = 1.5
 CardStroke.Transparency = 0.15
-CardStroke.Color = C_ICE
+CardStroke.Color = C_RAIL
 CardStroke.Parent = Card
 
+local CardBgImage = Instance.new("ImageLabel")
+CardBgImage.Name = "CustomBackground"
+CardBgImage.Size = UDim2.new(1, 0, 1, 0)
+CardBgImage.BackgroundTransparency = 1
+CardBgImage.Image = CONFIG.BG_IMAGE_ID
+CardBgImage.ImageTransparency = CONFIG.BG_IMAGE_TRANSPARENCY
+CardBgImage.ScaleType = Enum.ScaleType.Crop
+CardBgImage.Visible = CONFIG.BG_IMAGE_ID ~= ""
+CardBgImage.ZIndex = 11
+CardBgImage.Parent = Card
+Instance.new("UICorner", CardBgImage).CornerRadius = UDim.new(0, 14)
+
+local HeaderBg = Instance.new("Frame")
+HeaderBg.Name = "HubTitleBackground"
+HeaderBg.Position = UDim2.new(0, 16, 0, 4)
+HeaderBg.Size = UDim2.new(1, -20, 0, 34)
+HeaderBg.BackgroundColor3 = C_BG
+HeaderBg.BackgroundTransparency = 0
+HeaderBg.BorderSizePixel = 0
+HeaderBg.ZIndex = 13
+HeaderBg.Parent = Card
+Instance.new("UICorner", HeaderBg).CornerRadius = UDim.new(0, 10)
+
 local Rail = Instance.new("Frame")
+Rail.Name = "LeftRail"
 Rail.Size = UDim2.new(0, 4, 1, -14)
 Rail.Position = UDim2.new(0, 9, 0, 7)
-Rail.BackgroundColor3 = C_ICE
+Rail.BackgroundColor3 = C_RAIL
 Rail.BorderSizePixel = 0
-Rail.ZIndex = 12
+Rail.ZIndex = 14
 Rail.Parent = Card
 Instance.new("UICorner", Rail).CornerRadius = UDim.new(1, 0)
+
+local HeaderBg = Instance.new("Frame")
+HeaderBg.Name = "HubTitleBackground"
+HeaderBg.Position = UDim2.new(0, 16, 0, 4)
+HeaderBg.Size = UDim2.new(1, -20, 0, 34)
+HeaderBg.BackgroundColor3 = C_BG
+HeaderBg.BackgroundTransparency = 0
+HeaderBg.BorderSizePixel = 0
+HeaderBg.ZIndex = 13
+HeaderBg.Parent = Card
+Instance.new("UICorner", HeaderBg).CornerRadius = UDim.new(0, 10)
 
 local Header = Instance.new("Frame")
 Header.Name = "Header"
 Header.Position = UDim2.new(0, 19, 0, 6)
 Header.Size = UDim2.new(1, -26, 0, 30)
 Header.BackgroundTransparency = 1
-Header.ZIndex = 12
+Header.ZIndex = 14
 Header.Parent = Card
 
+local HeaderLeft = Instance.new("Frame")
+HeaderLeft.Name = "HeaderLeft"
+HeaderLeft.Position = UDim2.new(0, 0, 0, 0)
+HeaderLeft.Size = UDim2.new(1, -116, 1, 0)
+HeaderLeft.BackgroundTransparency = 1
+HeaderLeft.ClipsDescendants = true
+HeaderLeft.ZIndex = 14
+HeaderLeft.Parent = Header
+
+local HeaderLeftLayout = Instance.new("UIListLayout")
+HeaderLeftLayout.FillDirection = Enum.FillDirection.Horizontal
+HeaderLeftLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+HeaderLeftLayout.SortOrder = Enum.SortOrder.LayoutOrder
+HeaderLeftLayout.Padding = UDim.new(0, 5)
+HeaderLeftLayout.Parent = HeaderLeft
+
 local TitleLbl = Instance.new("TextLabel")
-TitleLbl.Position = UDim2.new(0, 0, 0, 0)
-TitleLbl.Size = UDim2.new(0, 78, 1, 0)
+TitleLbl.Name = "TitleLbl"
+TitleLbl.LayoutOrder = 1
+TitleLbl.AutomaticSize = Enum.AutomaticSize.X
+TitleLbl.Size = UDim2.new(0, 0, 1, 0)
 TitleLbl.BackgroundTransparency = 1
 TitleLbl.Text = CONFIG.SCRIPT_NAME
 TitleLbl.Font = Enum.Font.GothamBlack
-TitleLbl.TextSize = 14.5
+TitleLbl.TextSize = 14
 TitleLbl.TextColor3 = C_SNOW
 TitleLbl.TextXAlignment = Enum.TextXAlignment.Left
-TitleLbl.ZIndex = 13
-TitleLbl.Parent = Header
+TitleLbl.ZIndex = 15
+TitleLbl.Parent = HeaderLeft
+
+local VersionLbl = Instance.new("TextLabel")
+VersionLbl.Name = "VersionLbl"
+VersionLbl.LayoutOrder = 2
+VersionLbl.AutomaticSize = Enum.AutomaticSize.X
+VersionLbl.Size = UDim2.new(0, 0, 1, 0)
+VersionLbl.BackgroundTransparency = 1
+VersionLbl.Text = CONFIG.SCRIPT_VERSION
+VersionLbl.Font = Enum.Font.GothamMedium
+VersionLbl.TextSize = 9.5
+VersionLbl.TextColor3 = C_VER
+VersionLbl.TextXAlignment = Enum.TextXAlignment.Left
+VersionLbl.ZIndex = 15
+VersionLbl.Parent = HeaderLeft
 
 local TagPill = Instance.new("Frame")
 TagPill.Name = "PremiumPill"
-TagPill.Position = UDim2.new(0, 80, 0.5, -9)
-TagPill.Size = UDim2.new(0, 56, 0, 18)
+TagPill.LayoutOrder = 3
+TagPill.Size = UDim2.new(0, 50, 0, 18)
 TagPill.BackgroundColor3 = C_GOLD_FILL
 TagPill.BorderSizePixel = 0
-TagPill.ZIndex = 13
-TagPill.Parent = Header
+TagPill.ZIndex = 15
+TagPill.Parent = HeaderLeft
 Instance.new("UICorner", TagPill).CornerRadius = UDim.new(0, 6)
 
 local TagStroke = Instance.new("UIStroke")
@@ -220,69 +369,63 @@ local TagText = Instance.new("TextLabel")
 TagText.Size = UDim2.new(1, 0, 1, 0)
 TagText.BackgroundTransparency = 1
 TagText.Text = CONFIG.SCRIPT_TAG
-TagText.Font = Enum.Font.GothamBlack
-TagText.TextSize = 8.5
+TagText.Font = Enum.Font.GothamBold
+TagText.TextSize = 8
 TagText.TextColor3 = C_GOLD
-TagText.ZIndex = 14
+TagText.ZIndex = 16
 TagText.Parent = TagPill
 
-local MinBtn = Instance.new("TextButton")
-MinBtn.Name = "MinimizeBtn"
-MinBtn.AnchorPoint = Vector2.new(1, 0.5)
-MinBtn.Position = UDim2.new(1, 0, 0.5, 0)
-MinBtn.Size = UDim2.new(0, 26, 0, 26)
-MinBtn.BackgroundColor3 = C_PANEL
-MinBtn.Text = "—"
-MinBtn.Font = Enum.Font.GothamBlack
-MinBtn.TextSize = 14
-MinBtn.TextColor3 = C_SNOW
-MinBtn.AutoButtonColor = false
-MinBtn.Active = true
-MinBtn.ZIndex = 16
-MinBtn.Parent = Header
-Instance.new("UICorner", MinBtn).CornerRadius = UDim.new(0, 7)
+local HeaderRight = Instance.new("Frame")
+HeaderRight.Name = "HeaderRight"
+HeaderRight.AnchorPoint = Vector2.new(1, 0.5)
+HeaderRight.Position = UDim2.new(1, 0, 0.5, 0)
+HeaderRight.Size = UDim2.new(0, 112, 1, 0)
+HeaderRight.BackgroundTransparency = 1
+HeaderRight.ZIndex = 16
+HeaderRight.Parent = Header
 
-local MinBtnStroke = Instance.new("UIStroke")
-MinBtnStroke.Color = C_ICE
-MinBtnStroke.Thickness = 1.1
-MinBtnStroke.Transparency = 0.25
-MinBtnStroke.Parent = MinBtn
+local HeaderRightLayout = Instance.new("UIListLayout")
+HeaderRightLayout.FillDirection = Enum.FillDirection.Horizontal
+HeaderRightLayout.HorizontalAlignment = Enum.HorizontalAlignment.Right
+HeaderRightLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+HeaderRightLayout.SortOrder = Enum.SortOrder.LayoutOrder
+HeaderRightLayout.Padding = UDim.new(0, 6)
+HeaderRightLayout.Parent = HeaderRight
 
 local TopDiscordBtn = Instance.new("TextButton")
 TopDiscordBtn.Name = "TopDiscordBtn"
-TopDiscordBtn.AnchorPoint = Vector2.new(1, 0.5)
-TopDiscordBtn.Position = UDim2.new(1, -32, 0.5, 0)
-TopDiscordBtn.Size = UDim2.new(0, 76, 0, 24)
+TopDiscordBtn.LayoutOrder = 1
+TopDiscordBtn.Size = UDim2.new(0, 68, 0, 24)
 TopDiscordBtn.BackgroundColor3 = C_DISCORD_BG
 TopDiscordBtn.Text = CONFIG.DISCORD_BTN_TEXT
-TopDiscordBtn.Font = Enum.Font.GothamBlack
-TopDiscordBtn.TextSize = 10.5
+TopDiscordBtn.Font = Enum.Font.GothamMedium
+TopDiscordBtn.TextSize = 10
 TopDiscordBtn.TextColor3 = C_SNOW
 TopDiscordBtn.AutoButtonColor = false
 TopDiscordBtn.Active = true
-TopDiscordBtn.ZIndex = 15
-TopDiscordBtn.Parent = Header
+TopDiscordBtn.ZIndex = 16
+TopDiscordBtn.Parent = HeaderRight
 Instance.new("UICorner", TopDiscordBtn).CornerRadius = UDim.new(0, 7)
 
 local TopDiscordStroke = Instance.new("UIStroke")
 TopDiscordStroke.Color = C_DISCORD_BORDER
-TopDiscordStroke.Thickness = 1.4
-TopDiscordStroke.Transparency = 0.05
+TopDiscordStroke.Thickness = 1
+TopDiscordStroke.Transparency = 0.35
 TopDiscordStroke.Parent = TopDiscordBtn
 
 local TopDiscordScale = Instance.new("UIScale")
 TopDiscordScale.Parent = TopDiscordBtn
 
 local Badge = Instance.new("Frame")
-Badge.AnchorPoint = Vector2.new(1, 0.5)
-Badge.Position = UDim2.new(1, -32, 0.5, 0)
-Badge.Size = UDim2.new(0, 78, 0, 20)
+Badge.Name = "StatusBadge"
+Badge.LayoutOrder = 2
+Badge.Size = UDim2.new(0, 78, 0, 22)
 Badge.BackgroundColor3 = C_PANEL_DARK
 Badge.BorderSizePixel = 0
 Badge.Visible = false
 Badge.ClipsDescendants = true
-Badge.ZIndex = 15
-Badge.Parent = Header
+Badge.ZIndex = 16
+Badge.Parent = HeaderRight
 Instance.new("UICorner", Badge).CornerRadius = UDim.new(1, 0)
 
 local BadgeStroke = Instance.new("UIStroke")
@@ -293,16 +436,16 @@ BadgeStroke.Parent = Badge
 
 local Dot = Instance.new("Frame")
 Dot.Size = UDim2.new(0, 5, 0, 5)
-Dot.Position = UDim2.new(0, 6, 0.5, -2.5)
+Dot.Position = UDim2.new(0, 7, 0.5, -2.5)
 Dot.BackgroundColor3 = C_GRAY_STATUS
 Dot.BorderSizePixel = 0
-Dot.ZIndex = 16
+Dot.ZIndex = 17
 Dot.Parent = Badge
 Instance.new("UICorner", Dot).CornerRadius = UDim.new(1, 0)
 
 local BadgeText = Instance.new("TextLabel")
-BadgeText.Size = UDim2.new(1, -15, 1, 0)
-BadgeText.Position = UDim2.new(0, 13, 0, 0)
+BadgeText.Size = UDim2.new(1, -18, 1, 0)
+BadgeText.Position = UDim2.new(0, 15, 0, 0)
 BadgeText.BackgroundTransparency = 1
 BadgeText.Text = "INACTIVE"
 BadgeText.Font = Enum.Font.GothamBold
@@ -310,13 +453,34 @@ BadgeText.TextSize = 8
 BadgeText.TextScaled = true
 BadgeText.TextColor3 = C_GRAY_STATUS
 BadgeText.TextXAlignment = Enum.TextXAlignment.Left
-BadgeText.ZIndex = 16
+BadgeText.ZIndex = 17
 BadgeText.Parent = Badge
 
 local BadgeTextConstraint = Instance.new("UITextSizeConstraint")
 BadgeTextConstraint.MinTextSize = 6
 BadgeTextConstraint.MaxTextSize = 8.5
 BadgeTextConstraint.Parent = BadgeText
+
+local MinBtn = Instance.new("TextButton")
+MinBtn.Name = "MinimizeBtn"
+MinBtn.LayoutOrder = 3
+MinBtn.Size = UDim2.new(0, 26, 0, 26)
+MinBtn.BackgroundColor3 = C_PANEL
+MinBtn.Text = "—"
+MinBtn.Font = Enum.Font.GothamBold
+MinBtn.TextSize = 14
+MinBtn.TextColor3 = C_SNOW
+MinBtn.AutoButtonColor = false
+MinBtn.Active = true
+MinBtn.ZIndex = 17
+MinBtn.Parent = HeaderRight
+Instance.new("UICorner", MinBtn).CornerRadius = UDim.new(0, 7)
+
+local MinBtnStroke = Instance.new("UIStroke")
+MinBtnStroke.Color = C_RAIL
+MinBtnStroke.Thickness = 1.1
+MinBtnStroke.Transparency = 0.25
+MinBtnStroke.Parent = MinBtn
 
 local BodyFrame = Instance.new("Frame")
 BodyFrame.Name = "BodyFrame"
@@ -328,14 +492,12 @@ BodyFrame.Parent = Card
 
 local MetaRow = Instance.new("Frame")
 MetaRow.Size = UDim2.new(1, 0, 0, 16)
-MetaRow.Position = UDim2.new(0, 0, 0, 0)
 MetaRow.BackgroundTransparency = 1
 MetaRow.ZIndex = 12
 MetaRow.Parent = BodyFrame
 
 local MetaLbl = Instance.new("TextLabel")
 MetaLbl.Size = UDim2.new(1, 0, 1, 0)
-MetaLbl.Position = UDim2.new(0, 0, 0, 0)
 MetaLbl.BackgroundTransparency = 1
 MetaLbl.RichText = true
 MetaLbl.Text = string.format('FPS --  •  PING --ms  •  <font color="%s">INACTIVE</font>', colorToHex(C_GRAY_STATUS))
@@ -365,6 +527,7 @@ local function createStatCard(order, titleText, valueColor)
 	local box = Instance.new("Frame")
 	box.LayoutOrder = order
 	box.BackgroundColor3 = C_PANEL_DARK
+	box.BackgroundTransparency = CONFIG.BG_IMAGE_ID ~= "" and 0.25 or 0
 	box.BorderSizePixel = 0
 	box.ZIndex = 13
 	box.Parent = StatsRow
@@ -419,10 +582,10 @@ ActionScroll.Size = UDim2.new(1, 0, 1, -66)
 ActionScroll.BackgroundTransparency = 1
 ActionScroll.BorderSizePixel = 0
 ActionScroll.ScrollBarThickness = 3
-ActionScroll.ScrollBarImageColor3 = C_ICE
+ActionScroll.ScrollBarImageColor3 = C_RAIL
 ActionScroll.ScrollingDirection = Enum.ScrollingDirection.Y
 ActionScroll.ElasticBehavior = Enum.ElasticBehavior.Always
-ActionScroll.CanvasSize = UDim2.new(0, 0, 0, 175)
+ActionScroll.CanvasSize = UDim2.new(0, 0, 0, 215)
 ActionScroll.ClipsDescendants = true
 ActionScroll.ZIndex = 13
 ActionScroll.Parent = BodyFrame
@@ -439,6 +602,7 @@ local function createActionButton(name, order, height, accentColor, fillColor, d
 	b.LayoutOrder = order
 	b.Size = UDim2.new(1, -6, 0, height)
 	b.BackgroundColor3 = C_PANEL
+	b.BackgroundTransparency = CONFIG.BG_IMAGE_ID ~= "" and 0.22 or 0
 	b.TextColor3 = accentColor
 	b.Font = Enum.Font.GothamBold
 	b.TextSize = 11.5
@@ -486,6 +650,7 @@ local Btn, BtnStroke, BtnScale, BtnAccent, BtnFill = createActionButton("ToggleB
 local AntiLagBtn, AntiLagStroke, AntiLagScale, AntiLagAccent, AntiLagFill = createActionButton("AntiLagBtn", 2, 36, C_ICE, C_ICE_FILL, CONFIG.ANTILAG_OFF_TEXT)
 local VisionBtn, VisionStroke, VisionScale, VisionAccent, VisionFill = createActionButton("VisionBtn", 3, 36, C_ICE, C_ICE_FILL, CONFIG.VISION_OFF_TEXT)
 local EspBtn, EspStroke, EspScale, EspAccent, EspFill = createActionButton("EspBtn", 4, 36, C_ICE, C_ICE_FILL, CONFIG.ESP_OFF_TEXT)
+local HopServerBtn, HopServerStroke, HopServerScale, HopServerAccent, HopServerFill = createActionButton("HopServerBtn", 5, 36, C_RAIL, C_ICE_FILL, CONFIG.HOP_BTN_TEXT)
 
 ActionScroll.CanvasSize = UDim2.new(0, 0, 0, ActionList.AbsoluteContentSize.Y + 8)
 ActionList:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
@@ -507,30 +672,16 @@ bindPressAnim(Btn, BtnScale)
 bindPressAnim(AntiLagBtn, AntiLagScale)
 bindPressAnim(VisionBtn, VisionScale)
 bindPressAnim(EspBtn, EspScale)
+bindPressAnim(HopServerBtn, HopServerScale)
 bindPressAnim(TopDiscordBtn, TopDiscordScale)
 
 local CardScale = Instance.new("UIScale")
 CardScale.Scale = 0.94
 CardScale.Parent = Card
-
 TweenService:Create(Card, TweenInfo.new(0.45, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Position = HOME_POS }):Play()
 TweenService:Create(CardScale, TweenInfo.new(0.45, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 }):Play()
 
 local isMinimized = false
-
-task.spawn(function()
-	while ScreenGui and ScreenGui.Parent do
-		if not isMinimized then
-			TweenService:Create(TopDiscordStroke, TweenInfo.new(0.8, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), { Transparency = 0.02 }):Play()
-			task.wait(0.8)
-			TweenService:Create(TopDiscordStroke, TweenInfo.new(0.8, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), { Transparency = 0.45 }):Play()
-			task.wait(0.8)
-		else
-			task.wait(0.5)
-		end
-	end
-end)
-
 local enabled = false
 local isCollecting = false
 local currentActionState = "INACTIVE"
@@ -542,11 +693,7 @@ local lastTicketsBaseline = nil
 local function refreshStatusUI()
 	local status = "INACTIVE"
 	if enabled then
-		if isCollecting and currentActionState ~= "" then
-			status = currentActionState
-		else
-			status = "HOLD"
-		end
+		status = (isCollecting and currentActionState ~= "") and currentActionState or "HOLD"
 	end
 
 	local fpsStr = lastFps > 0 and tostring(lastFps) or "--"
@@ -565,21 +712,38 @@ local function refreshStatusUI()
 	BadgeStroke.Color = C_GRAY_STATUS
 end
 
+local minimizeToken = 0
 local lastMinTime = 0
+local function applyHeaderLayoutState(minimized)
+	if minimized then
+		BodyFrame.Visible = false
+		TopDiscordBtn.Visible = false
+		TagPill.Visible = false
+		Badge.Visible = true
+		HeaderRight.Size = UDim2.new(0, 112, 1, 0)
+		HeaderLeft.Size = UDim2.new(1, -118, 1, 0)
+	else
+		Badge.Visible = false
+		TagPill.Visible = true
+		TopDiscordBtn.Visible = true
+		HeaderRight.Size = UDim2.new(0, 102, 1, 0)
+		HeaderLeft.Size = UDim2.new(1, -108, 1, 0)
+	end
+	refreshStatusUI()
+end
+
 local function toggleMinimize()
 	local now = os.clock()
 	if now - lastMinTime < 0.22 then return end
 	lastMinTime = now
 
+	minimizeToken += 1
+	local token = minimizeToken
 	isMinimized = not isMinimized
 	MinBtn.Text = isMinimized and "+" or "—"
 
 	if isMinimized then
-		BodyFrame.Visible = false
-		TopDiscordBtn.Visible = false
-		TagPill.Visible = true
-		Badge.Visible = true
-		refreshStatusUI()
+		applyHeaderLayoutState(true)
 		TweenService:Create(Card, TweenInfo.new(0.24, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), { Size = COLLAPSED_SIZE }):Play()
 		TweenService:Create(CardCorner, TweenInfo.new(0.24, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), { CornerRadius = UDim.new(0, 21) }):Play()
 	else
@@ -587,19 +751,232 @@ local function toggleMinimize()
 		TweenService:Create(Card, TweenInfo.new(0.28, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), { Size = EXPANDED_SIZE }):Play()
 		TweenService:Create(CardCorner, TweenInfo.new(0.28, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), { CornerRadius = UDim.new(0, 14) }):Play()
 		task.delay(0.11, function()
-			if not isMinimized then
-				TagPill.Visible = true
-				TopDiscordBtn.Visible = true
+			if minimizeToken == token and not isMinimized then
+				applyHeaderLayoutState(false)
 				BodyFrame.Visible = true
-				refreshStatusUI()
 			end
 		end)
 	end
 end
-
+applyHeaderLayoutState(false)
 MinBtn.MouseButton1Click:Connect(toggleMinimize)
 
--- 1. ANTI LAG
+local isHopping = false
+local function hopServer3Plus()
+	if isHopping then return end
+	isHopping = true
+	HopServerBtn.Text = "Hopping..."
+	paintButtonState(HopServerBtn, HopServerStroke, HopServerAccent, HopServerFill, true)
+
+	local placeId = game.PlaceId
+	local currentJob = game.JobId
+	local VISITED_FILE = "vng_visited_jobs.json"
+	local CACHE_FILE = "vng_server_cache_v3.json"
+	local EXPIRE_SEC = 1800
+
+	local function log(msg)
+		warn("[VNG-HOP] " .. tostring(msg))
+	end
+
+	local function readJson(fileName)
+		if isfile and readfile and isfile(fileName) then
+			local ok, data = pcall(function()
+				return HttpService:JSONDecode(readfile(fileName))
+			end)
+			if ok and type(data) == "table" then
+				return data
+			end
+		end
+		return nil
+	end
+
+	local function writeJson(fileName, tbl)
+		if writefile then
+			pcall(function()
+				writefile(fileName, HttpService:JSONEncode(tbl))
+			end)
+		end
+	end
+
+	local function loadVisited()
+		local data = readJson(VISITED_FILE) or {}
+		local now = os.time()
+		local clean = {}
+		for id, ts in pairs(data) do
+			if type(ts) == "number" and (now - ts) < EXPIRE_SEC then
+				clean[id] = ts
+			end
+		end
+		return clean
+	end
+
+	local function httpGetRaw(url)
+		local req = request or http_request or (http and http.request) or (syn and syn.request)
+		if req then
+			local ok, res = pcall(function()
+				return req({
+					Url = url,
+					Method = "GET",
+					Headers = {
+						["Accept"] = "application/json",
+						["User-Agent"] = "Roblox/WinInet"
+					}
+				})
+			end)
+			if ok and res and res.StatusCode == 200 and type(res.Body) == "string" and #res.Body > 10 then
+				return res.Body, 200
+			elseif ok and res then
+				return nil, res.StatusCode or 0
+			end
+		end
+
+		local okH, body = pcall(function()
+			return game:HttpGet(url)
+		end)
+		if okH and type(body) == "string" and #body > 10 then
+			return body, 200
+		end
+		return nil, 0
+	end
+
+	local function fetchFresh3PlusServers()
+		local g = "g" .. "a" .. "m" .. "e" .. "s" .. "."
+		local path = "/v1/games/" .. tostring(placeId) .. "/servers/Public?sortOrder=Desc&excludeFullGames=true&limit=100"
+		local endpoints = {
+			"https://" .. g .. "roproxy.com" .. path,
+			"https://" .. g .. "roblox.com" .. path
+		}
+
+		for i, url in ipairs(endpoints) do
+			local raw, code = httpGetRaw(url)
+			if raw then
+				local ok, parsed = pcall(function()
+					return HttpService:JSONDecode(raw)
+				end)
+				if ok and parsed and type(parsed.data) == "table" then
+					local ids = {}
+					for _, srv in ipairs(parsed.data) do
+						local id = tostring(srv.id or "")
+						local playing = tonumber(srv.playing) or 0
+						local maxP = tonumber(srv.maxPlayers) or 0
+						local fps = tonumber(srv.fps) or 60
+						if id ~= "" and playing >= 3 and playing < maxP and fps >= 15 then
+							table.insert(ids, id)
+						end
+					end
+					if #ids > 0 then
+						log("Tai thanh cong " .. tostring(#ids) .. " server (>=3 nguoi) tu nguon #" .. tostring(i))
+						return ids
+					end
+				end
+			else
+				log("Nguon #" .. tostring(i) .. " loi (Code: " .. tostring(code) .. ")")
+			end
+		end
+		return nil
+	end
+
+	local visited = loadVisited()
+	if currentJob and currentJob ~= "" then
+		visited[currentJob] = os.time()
+		writeJson(VISITED_FILE, visited)
+	end
+
+	local cache = readJson(CACHE_FILE)
+	local pool = {}
+
+	if cache and cache.placeId == placeId and type(cache.list) == "table" and (os.time() - (cache.time or 0)) < 180 then
+		for _, id in ipairs(cache.list) do
+			if id ~= currentJob and not visited[id] then
+				table.insert(pool, id)
+			end
+		end
+	end
+
+	if #pool == 0 then
+		log("Dang tai danh sach server moi (>=3 player)...")
+		local freshList = fetchFresh3PlusServers()
+		if freshList then
+			writeJson(CACHE_FILE, {
+				placeId = placeId,
+				time = os.time(),
+				list = freshList
+			})
+			for _, id in ipairs(freshList) do
+				if id ~= currentJob and not visited[id] then
+					table.insert(pool, id)
+				end
+			end
+		elseif cache and cache.placeId == placeId and type(cache.list) == "table" then
+			log("API dang ban, dung tam danh sach server cu...")
+			for _, id in ipairs(cache.list) do
+				if id ~= currentJob and not visited[id] then
+					table.insert(pool, id)
+				end
+			end
+		end
+	else
+		log("Lay nhanh " .. tostring(#pool) .. " server tu cache")
+	end
+
+	if #pool == 0 then
+		log("Da hop het danh sach, xoa lich su cu de quet lai...")
+		visited = {}
+		if currentJob ~= "" then
+			visited[currentJob] = os.time()
+		end
+		writeJson(VISITED_FILE, visited)
+		isHopping = false
+		HopServerBtn.Text = CONFIG.HOP_BTN_TEXT
+		paintButtonState(HopServerBtn, HopServerStroke, HopServerAccent, HopServerFill, false)
+		return
+	end
+
+	local topSlice = math.min(#pool, 15)
+	local pickIdx = math.random(1, topSlice)
+	local ordered = { pool[pickIdx] }
+	for i = 1, #pool do
+		if i ~= pickIdx then
+			table.insert(ordered, pool[i])
+		end
+	end
+
+	for idx, targetJob in ipairs(ordered) do
+		visited[targetJob] = os.time()
+		writeJson(VISITED_FILE, visited)
+
+		log("Hop server #" .. tostring(idx) .. " (>=3 player): " .. targetJob)
+		pcall(function()
+			TeleportService:TeleportToPlaceInstance(placeId, targetJob, LocalPlayer)
+		end)
+
+		task.wait(3.5)
+
+		if game.JobId ~= currentJob then
+			break
+		end
+	end
+
+	isHopping = false
+	HopServerBtn.Text = CONFIG.HOP_BTN_TEXT
+	paintButtonState(HopServerBtn, HopServerStroke, HopServerAccent, HopServerFill, false)
+end
+
+HopServerBtn.MouseButton1Click:Connect(function()
+	task.spawn(hopServer3Plus)
+end)
+
+local function enforceMinWalkSpeed()
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if hum and hum.WalkSpeed < CONFIG.TARGET_WALKSPEED then
+		hum.WalkSpeed = CONFIG.TARGET_WALKSPEED
+	end
+end
+
+local speedConn = RunService.Heartbeat:Connect(enforceMinWalkSpeed)
+if getgenv then getgenv().Z01_Speed_Conn = speedConn end
+
 local antiLagEnabled = false
 local antiLagConn = nil
 
@@ -665,8 +1042,8 @@ local function applyFastModeAndDeleteEffects()
 	end
 end
 
-local function setAntiLagState(state)
-	antiLagEnabled = state
+AntiLagBtn.MouseButton1Click:Connect(function()
+	antiLagEnabled = not antiLagEnabled
 	AntiLagBtn.Text = antiLagEnabled and CONFIG.ANTILAG_ON_TEXT or CONFIG.ANTILAG_OFF_TEXT
 	paintButtonState(AntiLagBtn, AntiLagStroke, AntiLagAccent, AntiLagFill, antiLagEnabled)
 
@@ -680,10 +1057,8 @@ local function setAntiLagState(state)
 		pcall(function() antiLagConn:Disconnect() end)
 		antiLagConn = nil
 	end
-end
-AntiLagBtn.MouseButton1Click:Connect(function() setAntiLagState(not antiLagEnabled) end)
+end)
 
--- 2. CLEAR VISION
 local clearVisionEnabled = false
 local visionConn = nil
 local origLighting = {
@@ -712,8 +1087,8 @@ local function applyClearVision()
 	end)
 end
 
-local function setClearVisionState(state)
-	clearVisionEnabled = state
+VisionBtn.MouseButton1Click:Connect(function()
+	clearVisionEnabled = not clearVisionEnabled
 	VisionBtn.Text = clearVisionEnabled and CONFIG.VISION_ON_TEXT or CONFIG.VISION_OFF_TEXT
 	paintButtonState(VisionBtn, VisionStroke, VisionAccent, VisionFill, clearVisionEnabled)
 
@@ -735,10 +1110,8 @@ local function setClearVisionState(state)
 			Lighting.OutdoorAmbient = origLighting.OutdoorAmbient
 		end)
 	end
-end
-VisionBtn.MouseButton1Click:Connect(function() setClearVisionState(not clearVisionEnabled) end)
+end)
 
--- 3. ESP
 local function getTargetPart(model)
 	return model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("Head")
 		or model:FindFirstChild("Torso") or model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart")
@@ -868,15 +1241,13 @@ local espConn = RunService.Heartbeat:Connect(function()
 end)
 if getgenv then getgenv().Z01_ESP_Conn = espConn end
 
-local function setEspState(state)
-	espEnabled = state
+EspBtn.MouseButton1Click:Connect(function()
+	espEnabled = not espEnabled
 	EspBtn.Text = espEnabled and CONFIG.ESP_ON_TEXT or CONFIG.ESP_OFF_TEXT
 	paintButtonState(EspBtn, EspStroke, EspAccent, EspFill, espEnabled)
 	if espEnabled then pcall(scanEntitiesESP) else clearESP() end
-end
-EspBtn.MouseButton1Click:Connect(function() setEspState(not espEnabled) end)
+end)
 
--- 4. STATS
 local function parseNumericText(str)
 	if str == nil then return nil end
 	local s = string.gsub(tostring(str), "^%s*(.-)%s*$", "%1")
@@ -887,8 +1258,7 @@ local function parseNumericText(str)
 	elseif last == "m" then mult = 1e6; s = string.sub(s, 1, -2) end
 	local clean = string.gsub(s, "[^%d%.]", "")
 	local num = tonumber(clean)
-	if not num then return nil end
-	return math.round(num * mult)
+	return num and math.round(num * mult) or nil
 end
 
 local function readNumericInstance(obj)
@@ -905,9 +1275,7 @@ local function findAmountLabel(root)
 	if not root then return nil end
 	for _, d in ipairs(root:GetDescendants()) do
 		if d:IsA("TextLabel") and (d.Name == "Amount" or string.find(string.lower(d.Name), "ticket", 1, true)) then
-			if parseNumericText(d.Text) ~= nil then
-				return d
-			end
+			if parseNumericText(d.Text) ~= nil then return d end
 		end
 	end
 	return nil
@@ -929,9 +1297,7 @@ local function getEvadeStats()
 			and bottom.Left.Tickets:FindFirstChild("Pill")
 			and bottom.Left.Tickets.Pill:FindFirstChild("Body")
 			and bottom.Left.Tickets.Pill.Body:FindFirstChild("Amount")
-		if not tObj then
-			tObj = findAmountLabel(hp)
-		end
+		if not tObj then tObj = findAmountLabel(hp) end
 		ticketNum = readNumericInstance(tObj)
 	end)
 
@@ -955,8 +1321,7 @@ local function getEvadeStats()
 	if ticketNum == nil then
 		pcall(function()
 			for _, attrName in ipairs({ "Tickets", "tickets", "Tokens", "EventTickets" }) do
-				local v = LocalPlayer:GetAttribute(attrName)
-				local n = parseNumericText(v)
+				local n = parseNumericText(LocalPlayer:GetAttribute(attrName))
 				if n ~= nil then ticketNum = n; break end
 			end
 		end)
@@ -986,73 +1351,6 @@ task.spawn(function()
 	end
 end)
 
--- 5. 6 BASE + BAY VÒNG TRÒN LIỀN MẠCH
-local basePositions = {}
-local baseParts = {}
-local currentBaseIndex = 1
-local activeBaseTween = nil
-local activeElfTween = nil
-
-local function ensureCircleBases()
-	local parentContainer = Workspace.CurrentCamera or Workspace
-	local folder = parentContainer:FindFirstChild(CONFIG.BASE_FOLDER_NAME)
-	if not folder then
-		folder = Instance.new("Folder")
-		folder.Name = CONFIG.BASE_FOLDER_NAME
-		folder.Parent = parentContainer
-	end
-	basePositions = {}
-	baseParts = {}
-	for i = 1, CONFIG.BASE_COUNT do
-		local angle = ((i - 1) / CONFIG.BASE_COUNT) * math.pi * 2
-		local pos = Vector3.new(math.cos(angle) * CONFIG.BASE_RING_RADIUS, CONFIG.BASE_Y, math.sin(angle) * CONFIG.BASE_RING_RADIUS)
-		basePositions[i] = pos
-		local part = folder:FindFirstChild("Z01_Platform_" .. i) or Instance.new("Part")
-		part.Name = "Z01_Platform_" .. i
-		part.Size = CONFIG.BASE_SIZE
-		part.Anchored = true
-		part.CanCollide = true
-		part.Transparency = 0.25
-		part.Material = Enum.Material.SmoothPlastic
-		part.Color = Color3.fromRGB(24, 34, 48)
-		part.Position = pos
-		part.Parent = folder
-		baseParts[i] = part
-	end
-end
-ensureCircleBases()
-
-local function getBaseSpot(idx)
-	ensureCircleBases()
-	local p = basePositions[idx] or basePositions[1]
-	return p + Vector3.new(0, CONFIG.BASE_SIZE.Y * 0.5 + CONFIG.CHAR_OFFSET_Y, 0)
-end
-
-local function cancelBaseTween()
-	if activeBaseTween then
-		pcall(function() activeBaseTween:Cancel() end)
-		activeBaseTween = nil
-	end
-end
-
-local cycleToken = 0
-local lastToggleTime = 0
-
-local elfFirstSeenTime = setmetatable({}, { __mode = "k" })
-local deferredTickets = setmetatable({}, { __mode = "k" })
-
-task.spawn(function()
-	while ScreenGui and ScreenGui.Parent do
-		task.wait(CONFIG.ANTI_AFK_INTERVAL)
-		if enabled then
-			pcall(function()
-				VirtualUser:CaptureController()
-				VirtualUser:ClickButton2(Vector2.new())
-			end)
-		end
-	end
-end)
-
 task.spawn(function()
 	local pingItem = nil
 	while ScreenGui and ScreenGui.Parent do
@@ -1073,6 +1371,169 @@ task.spawn(function()
 	end
 end)
 
+task.spawn(function()
+	while ScreenGui and ScreenGui.Parent do
+		task.wait(CONFIG.ANTI_AFK_INTERVAL)
+		if enabled then
+			pcall(function()
+				VirtualUser:CaptureController()
+				VirtualUser:ClickButton2(Vector2.new())
+			end)
+		end
+	end
+end)
+
+local basePositions = {}
+local currentBaseIndex = 1
+local activeBaseTween = nil
+local activeElfTween = nil
+local cycleToken = 0
+local lastToggleTime = 0
+local elfFirstSeenTime = setmetatable({}, { __mode = "k" })
+local deferredTickets = setmetatable({}, { __mode = "k" })
+local ticketRetryCooldown = setmetatable({}, { __mode = "k" })
+local camLockTargetObj = nil
+local camLockFallbackPos = nil
+
+local WASD_KEYS = { Enum.KeyCode.A, Enum.KeyCode.W, Enum.KeyCode.S, Enum.KeyCode.D }
+local activeWasdKeys = {}
+
+local function setCameraLockTarget(obj, fallbackPos)
+	camLockTargetObj = obj
+	camLockFallbackPos = fallbackPos
+end
+
+local function clearCameraLockTarget()
+	camLockTargetObj = nil
+	camLockFallbackPos = nil
+end
+
+local function getCollectibleData(obj)
+	if not obj or not obj.Parent then return nil, nil, nil, nil end
+	local touchPart, prompt, clickDet = nil, nil, nil
+	if obj:IsA("BasePart") then
+		touchPart = obj
+	elseif obj:IsA("Model") then
+		touchPart = obj:FindFirstChild("HumanoidRootPart") or obj:FindFirstChild("Torso") or obj:FindFirstChild("UpperTorso") or obj.PrimaryPart
+	end
+	for _, d in ipairs(obj:GetDescendants()) do
+		if d:IsA("ProximityPrompt") then prompt = d
+		elseif d:IsA("ClickDetector") then clickDet = d
+		elseif d:IsA("TouchTransmitter") and d.Parent and d.Parent:IsA("BasePart") then touchPart = d.Parent
+		elseif not touchPart and d:IsA("BasePart") then touchPart = d end
+	end
+	local pos = nil
+	if touchPart and touchPart.Parent then
+		pos = touchPart.Position
+	elseif obj:IsA("Model") then
+		pos = obj:GetPivot().Position
+	elseif obj:IsA("Attachment") and obj.Parent and obj.Parent:IsA("BasePart") then
+		touchPart = obj.Parent
+		pos = obj.WorldPosition
+	end
+	return pos, touchPart, prompt, clickDet
+end
+
+local function getTicketVisualFolder()
+	local fx = Workspace:FindFirstChild("Effects")
+	local tickets = fx and fx:FindFirstChild("Tickets")
+	if tickets then
+		return tickets:FindFirstChild("Visual") or tickets
+	end
+	return nil
+end
+
+local function isTicketGone(ticket, folder)
+	if not ticket or not ticket.Parent then return true end
+	local visual = getTicketVisualFolder()
+	if folder and not ticket:IsDescendantOf(folder) then
+		if not visual or not ticket:IsDescendantOf(visual) then
+			return true
+		end
+	end
+	local pos, mainPart, prompt, clickDet = getCollectibleData(ticket)
+	if not pos then return true end
+	local hasInteract = (prompt ~= nil) or (clickDet ~= nil) or (ticket:FindFirstChildWhichIsA("TouchTransmitter", true) ~= nil)
+	if ticket:IsA("BasePart") and ticket.Transparency >= 0.99 and not hasInteract then
+		return true
+	end
+	if mainPart and mainPart.Transparency >= 0.99 and not hasInteract then
+		return true
+	end
+	return false
+end
+
+local camLockConn = RunService.RenderStepped:Connect(function(dt)
+	if not CONFIG.CAM_LOCK_ENABLED or not enabled or not isCollecting then return end
+	local cam = Workspace.CurrentCamera
+	local char = LocalPlayer.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	if not cam or not root then return end
+
+	local aimPos = nil
+	if camLockTargetObj and camLockTargetObj.Parent then
+		aimPos = getCollectibleData(camLockTargetObj)
+	end
+	if not aimPos then
+		aimPos = camLockFallbackPos
+	end
+	if not aimPos then return end
+
+	local focusPos = aimPos + Vector3.new(0, CONFIG.CAM_HEIGHT_OFFSET, 0)
+	local desiredCF = CFrame.lookAt(cam.CFrame.Position, focusPos)
+	local alpha = math.clamp(dt * (CONFIG.CAM_LOCK_LERP * 28), 0.15, 0.92)
+	cam.CameraType = Enum.CameraType.Custom
+	cam.CFrame = cam.CFrame:Lerp(desiredCF, alpha)
+end)
+if getgenv then getgenv().Z01_CamLock_Conn = camLockConn end
+
+local function ensureCircleBases()
+	local parentContainer = Workspace.CurrentCamera or Workspace
+	local folder = parentContainer:FindFirstChild(CONFIG.BASE_FOLDER_NAME)
+	if not folder then
+		folder = Instance.new("Folder")
+		folder.Name = CONFIG.BASE_FOLDER_NAME
+		folder.Parent = parentContainer
+	end
+	basePositions = {}
+	for i = 1, CONFIG.BASE_COUNT do
+		local angle = ((i - 1) / CONFIG.BASE_COUNT) * math.pi * 2
+		local pos = Vector3.new(math.cos(angle) * CONFIG.BASE_RING_RADIUS, CONFIG.BASE_Y, math.sin(angle) * CONFIG.BASE_RING_RADIUS)
+		basePositions[i] = pos
+		local part = folder:FindFirstChild("Z01_Platform_" .. i) or Instance.new("Part")
+		part.Name = "Z01_Platform_" .. i
+		part.Size = CONFIG.BASE_SIZE
+		part.Anchored = true
+		part.CanCollide = true
+		part.Transparency = 0.25
+		part.Material = Enum.Material.SmoothPlastic
+		part.Color = Color3.fromRGB(24, 34, 48)
+		part.Position = pos
+		part.Parent = folder
+	end
+end
+ensureCircleBases()
+
+local function getBaseSpot(idx)
+	ensureCircleBases()
+	local p = basePositions[idx] or basePositions[1]
+	return p + Vector3.new(0, CONFIG.BASE_SIZE.Y * 0.5 + CONFIG.CHAR_OFFSET_Y, 0)
+end
+
+local function cancelBaseTween()
+	if activeBaseTween then
+		pcall(function() activeBaseTween:Cancel() end)
+		activeBaseTween = nil
+	end
+end
+
+local function cancelElfTween()
+	if activeElfTween then
+		pcall(function() activeElfTween:Cancel() end)
+		activeElfTween = nil
+	end
+end
+
 local function getRoot()
 	local char = LocalPlayer.Character
 	return char and char:FindFirstChild("HumanoidRootPart")
@@ -1083,22 +1544,8 @@ local function telePos(pos)
 	local root = getRoot()
 	if not root then return end
 	root.AssemblyLinearVelocity = Vector3.zero
+	root.AssemblyAngularVelocity = Vector3.zero
 	root.CFrame = CFrame.new(pos)
-end
-
-local function getCollectibleData(obj)
-	if not obj or not obj.Parent then return nil, nil, nil, nil end
-	local touchPart, prompt, clickDet = nil, nil, nil
-	if obj:IsA("BasePart") then touchPart = obj
-	elseif obj:IsA("Model") then touchPart = obj:FindFirstChild("HumanoidRootPart") or obj:FindFirstChild("Torso") or obj:FindFirstChild("UpperTorso") or obj.PrimaryPart end
-	for _, d in ipairs(obj:GetDescendants()) do
-		if d:IsA("ProximityPrompt") then prompt = d
-		elseif d:IsA("ClickDetector") then clickDet = d
-		elseif d:IsA("TouchTransmitter") and d.Parent and d.Parent:IsA("BasePart") then touchPart = d.Parent
-		elseif not touchPart and d:IsA("BasePart") then touchPart = d end
-	end
-	local pos = touchPart and touchPart.Position or (obj:IsA("Model") and obj:GetPivot().Position or nil)
-	return pos, touchPart, prompt, clickDet
 end
 
 local function triggerCollect(root, targetObj, mainPart, prompt, clickDet)
@@ -1123,31 +1570,66 @@ local function triggerCollect(root, targetObj, mainPart, prompt, clickDet)
 end
 
 local function getTicketFolder()
+	local visual = getTicketVisualFolder()
+	if visual then
+		return visual
+	end
 	local fx = Workspace:FindFirstChild("Effects")
 	return fx and fx:FindFirstChild("Tickets")
+end
+
+local function collectTicketsInFolder(folder)
+	local list = {}
+	if not folder then return list end
+	for _, child in ipairs(folder:GetChildren()) do
+		if getCollectibleData(child) ~= nil then
+			table.insert(list, child)
+		end
+	end
+	if #list == 0 then
+		for _, desc in ipairs(folder:GetDescendants()) do
+			if (desc:IsA("BasePart") or desc:IsA("Model")) and getCollectibleData(desc) ~= nil then
+				table.insert(list, desc)
+			end
+		end
+	end
+	return list
 end
 
 local function pickSafeTicket(folder)
 	if not folder then return nil end
 	local now = os.clock()
+	local root = getRoot()
+	local myPos = root and root.Position
 	local safeFresh, safeDeferred = {}, {}
-	for _, child in ipairs(folder:GetChildren()) do
-		local pos = getCollectibleData(child)
-		if child and child.Parent == folder and pos then
-			if getNearestNextbot(pos) >= CONFIG.TICKET_SAFE_MIN_DIST then
-				local deferUntil = deferredTickets[child]
-				if not deferUntil or now >= deferUntil then
-					deferredTickets[child] = nil
-					table.insert(safeFresh, child)
-				else
-					table.insert(safeDeferred, child)
+
+	for _, child in ipairs(collectTicketsInFolder(folder)) do
+		local cd = ticketRetryCooldown[child]
+		if not cd or now >= cd then
+			local pos = getCollectibleData(child)
+			if pos and not isTicketGone(child, folder) then
+				if getNearestNextbot(pos) >= CONFIG.TICKET_SAFE_MIN_DIST then
+					local deferUntil = deferredTickets[child]
+					if not deferUntil or now >= deferUntil then
+						deferredTickets[child] = nil
+						table.insert(safeFresh, { obj = child, pos = pos })
+					else
+						table.insert(safeDeferred, { obj = child, pos = pos })
+					end
 				end
 			end
 		end
 	end
-	if #safeFresh > 0 then return safeFresh[math.random(1, #safeFresh)] end
-	if #safeDeferred > 0 then return safeDeferred[math.random(1, #safeDeferred)] end
-	return nil
+
+	local pool = (#safeFresh > 0) and safeFresh or safeDeferred
+	if #pool == 0 then return nil end
+
+	if myPos then
+		table.sort(pool, function(a, b)
+			return (a.pos - myPos).Magnitude < (b.pos - myPos).Magnitude
+		end)
+	end
+	return pool[1].obj
 end
 
 local function getAllElvesList()
@@ -1164,45 +1646,125 @@ local function getAllElvesList()
 	return elves
 end
 
+local function releaseWasdKeys()
+	for keyCode, _ in pairs(activeWasdKeys) do
+		if VirtualInputManager then
+			pcall(function() VirtualInputManager:SendKeyEvent(false, keyCode, false, game) end)
+		end
+		activeWasdKeys[keyCode] = nil
+	end
+end
+
+local function pulseJumpAndCrouch()
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if hum then
+		pcall(function() hum.Jump = true end)
+	end
+	if VirtualInputManager then
+		pcall(function()
+			VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
+			VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.C, false, game)
+		end)
+		task.wait(CONFIG.ELF_CROUCH_HOLD)
+		pcall(function()
+			VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.C, false, game)
+			VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
+		end)
+	end
+end
+
+local function pulseWasdSpam(stepIndex, elfPos)
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local root = getRoot()
+	enforceMinWalkSpeed()
+
+	local keyCode = WASD_KEYS[(stepIndex % #WASD_KEYS) + 1]
+	local cam = Workspace.CurrentCamera
+	local lookDir = (cam and cam.CFrame.LookVector) or Vector3.new(0, 0, -1)
+	local forward = Vector3.new(lookDir.X, 0, lookDir.Z)
+	forward = (forward.Magnitude > 0.01) and forward.Unit or Vector3.new(0, 0, -1)
+	local right = Vector3.new(-forward.Z, 0, forward.X)
+
+	local moveVec = forward
+	if keyCode == Enum.KeyCode.W then moveVec = forward
+	elseif keyCode == Enum.KeyCode.S then moveVec = -forward
+	elseif keyCode == Enum.KeyCode.D then moveVec = right
+	elseif keyCode == Enum.KeyCode.A then moveVec = -right end
+
+	if elfPos and root then
+		local toElf = Vector3.new(elfPos.X - root.Position.X, 0, elfPos.Z - root.Position.Z)
+		if toElf.Magnitude > 0.25 then
+			moveVec = (moveVec * 0.5 + toElf.Unit * 0.5).Unit
+		end
+	end
+
+	releaseWasdKeys()
+	activeWasdKeys[keyCode] = true
+	if hum then
+		pcall(function() hum:Move(moveVec, false) end)
+	end
+	if VirtualInputManager then
+		pcall(function() VirtualInputManager:SendKeyEvent(true, keyCode, false, game) end)
+	end
+
+	task.wait(CONFIG.ELF_WASD_PULSE_HOLD)
+
+	if VirtualInputManager then
+		pcall(function() VirtualInputManager:SendKeyEvent(false, keyCode, false, game) end)
+	end
+	activeWasdKeys[keyCode] = nil
+end
+
+local function stopMovementInputs()
+	releaseWasdKeys()
+	if VirtualInputManager then
+		pcall(function()
+			VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
+			VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.C, false, game)
+		end)
+	end
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if hum then
+		pcall(function() hum:Move(Vector3.zero, true) end)
+	end
+end
+
 local function setUIState(isOn, labelOverride)
 	Btn.Text = labelOverride or (isOn and CONFIG.TOGGLE_ON_TEXT or CONFIG.TOGGLE_OFF_TEXT)
 	paintButtonState(Btn, BtnStroke, BtnAccent, BtnFill, isOn)
 	if not isOn then
 		currentActionState = "INACTIVE"
 		isCollecting = false
+		clearCameraLockTarget()
 	elseif not isCollecting then
 		currentActionState = "HOLD"
+		clearCameraLockTarget()
 	end
 	refreshStatusUI()
 end
 
 local function startBasePatrolLoop(token)
 	task.spawn(function()
-		local orbitAngle = nil
+		local orbitAngle = ((currentBaseIndex - 1) / CONFIG.BASE_COUNT) * math.pi * 2
 		local angularSpeed = CONFIG.BASE_TWEEN_SPEED / math.max(CONFIG.BASE_RING_RADIUS, 1)
 		local spotY = CONFIG.BASE_Y + CONFIG.BASE_SIZE.Y * 0.5 + CONFIG.CHAR_OFFSET_Y
 
 		while enabled and cycleToken == token do
 			local dt = RunService.Heartbeat:Wait()
-			if isCollecting then
-				orbitAngle = nil
+			if isCollecting or activeBaseTween ~= nil then
 				continue
 			end
 
 			local root = getRoot()
 			if not root then
-				orbitAngle = nil
 				continue
 			end
 
 			currentActionState = "HOLD"
 			refreshStatusUI()
-
-			if orbitAngle == nil then
-				local rel = root.Position - Vector3.new(0, spotY, 0)
-				local horiz = Vector3.new(rel.X, 0, rel.Z)
-				orbitAngle = (horiz.Magnitude > 1) and math.atan2(horiz.Z, horiz.X) or 0
-			end
 
 			orbitAngle = (orbitAngle + angularSpeed * dt) % (math.pi * 2)
 			local targetPos = Vector3.new(
@@ -1225,21 +1787,23 @@ local function startBasePatrolLoop(token)
 	end)
 end
 
-local function setFakeMovement(active, moveIdx)
-	local char = LocalPlayer.Character
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	local keys = { Enum.KeyCode.W, Enum.KeyCode.A, Enum.KeyCode.S, Enum.KeyCode.D }
-	local dirs = { Vector3.new(0, 0, -1), Vector3.new(-1, 0, 0), Vector3.new(0, 0, 1), Vector3.new(1, 0, 0) }
-	if active then
-		local idx = ((moveIdx or 1) - 1) % 4 + 1
-		if hum then pcall(function() hum:Move(dirs[idx], true) end) end
-		if VirtualInputManager then pcall(function() VirtualInputManager:SendKeyEvent(true, keys[idx], false, game) end) end
-	else
-		if hum then pcall(function() hum:Move(Vector3.zero, true) end) end
-		if VirtualInputManager then
-			for _, k in ipairs(keys) do pcall(function() VirtualInputManager:SendKeyEvent(false, k, false, game) end) end
-		end
+local function tweenRootToPos(root, targetPos, speed)
+	cancelElfTween()
+	if not root or not root.Parent then return end
+	local dist = (root.Position - targetPos).Magnitude
+	if dist <= 0.5 then
+		root.AssemblyLinearVelocity = Vector3.zero
+		root.CFrame = CFrame.new(targetPos)
+		return
 	end
+	local duration = math.clamp(dist / math.max(speed, 1), 0.03, 0.35)
+	local tw = TweenService:Create(root, TweenInfo.new(duration, Enum.EasingStyle.Linear, Enum.EasingDirection.Out), {
+		CFrame = CFrame.new(targetPos),
+	})
+	activeElfTween = tw
+	tw:Play()
+	tw.Completed:Wait()
+	if activeElfTween == tw then activeElfTween = nil end
 end
 
 local function fastCollectElf(token, elf, rigs)
@@ -1248,6 +1812,7 @@ local function fastCollectElf(token, elf, rigs)
 	if waitRemaining > 0 then
 		currentActionState = "HOLD"
 		isCollecting = false
+		clearCameraLockTarget()
 		refreshStatusUI()
 		local waitEnd = os.clock() + waitRemaining
 		while enabled and cycleToken == token and elf and elf.Parent == rigs and os.clock() < waitEnd do
@@ -1260,8 +1825,10 @@ local function fastCollectElf(token, elf, rigs)
 
 	isCollecting = true
 	currentActionState = "COLLECT ELF"
+	setCameraLockTarget(elf, initElfPos)
 	refreshStatusUI()
 	cancelBaseTween()
+	enforceMinWalkSpeed()
 
 	local noclipConn = RunService.Stepped:Connect(function()
 		local char = LocalPlayer.Character
@@ -1272,56 +1839,48 @@ local function fastCollectElf(token, elf, rigs)
 		end
 	end)
 
-	telePos(initElfPos + Vector3.new(0, 0.5, 0))
+	telePos(initElfPos + Vector3.new(0, 0.5, 1.5))
 
 	local startTime = os.clock()
-	local keyCycle = 1
-	local lastKeySwitch = os.clock()
-	local spamOffsets = {
-		Vector3.new(0, 0.3, 0),
-		Vector3.new(2.2, 0.4, 0),
-		Vector3.new(-2.2, 0.4, 0),
-		Vector3.new(0, 0.4, 2.2),
-		Vector3.new(0, 0.4, -2.2),
-	}
-	local spamIdx = 1
-	setFakeMovement(true, keyCycle)
-
+	local lastJumpCrouch = 0
+	local stepIndex = 0
 	while enabled and cycleToken == token and elf and elf.Parent == rigs do
 		if (os.clock() - startTime) > CONFIG.ELF_MAX_TRY_SECONDS then break end
 		local root = getRoot()
 		local curPos, curPart, curPrompt, curClick = getCollectibleData(elf)
 		if not root or not curPos then break end
 
-		if (os.clock() - lastKeySwitch) >= 0.08 then
-			setFakeMovement(false)
-			keyCycle = (keyCycle % 4) + 1
-			setFakeMovement(true, keyCycle)
-			lastKeySwitch = os.clock()
-		end
+		setCameraLockTarget(elf, curPos)
 
-		local offset = spamOffsets[spamIdx]
-		spamIdx = (spamIdx % #spamOffsets) + 1
-		local anchorPos = curPos + offset
-
-		local dist = (root.Position - curPos).Magnitude
-		if dist > 4.5 then
-			local duration = math.clamp(dist / CONFIG.ELF_TWEEN_SPEED, 0.015, 0.12)
-			if activeElfTween then pcall(function() activeElfTween:Cancel() end) end
-			activeElfTween = TweenService:Create(root, TweenInfo.new(duration, Enum.EasingStyle.Linear), { CFrame = CFrame.new(anchorPos) })
-			activeElfTween:Play()
+		local desiredPos = curPos + Vector3.new(0, 0.35, 0)
+		local dist = (root.Position - desiredPos).Magnitude
+		if dist > 18 then
+			telePos(desiredPos)
+		elseif dist > 1.5 then
+			tweenRootToPos(root, desiredPos, CONFIG.ELF_TWEEN_SPEED)
 		else
-			if activeElfTween then pcall(function() activeElfTween:Cancel() end); activeElfTween = nil end
 			root.AssemblyLinearVelocity = Vector3.zero
-			root.CFrame = root.CFrame:Lerp(CFrame.new(anchorPos), 0.75)
-			triggerCollect(root, elf, curPart, curPrompt, curClick)
+			root.CFrame = root.CFrame:Lerp(CFrame.new(desiredPos), 0.45)
 		end
 
-		RunService.Heartbeat:Wait()
+		stepIndex += 1
+		pulseWasdSpam(stepIndex, curPos)
+
+		if (os.clock() - lastJumpCrouch) >= CONFIG.ELF_JUMP_INTERVAL then
+			lastJumpCrouch = os.clock()
+			pulseJumpAndCrouch()
+		end
+
+		triggerCollect(root, elf, curPart, curPrompt, curClick)
+
+		if CONFIG.ELF_WASD_PULSE_GAP > 0 then
+			task.wait(CONFIG.ELF_WASD_PULSE_GAP)
+		end
 	end
 
-	setFakeMovement(false)
-	if activeElfTween then pcall(function() activeElfTween:Cancel() end); activeElfTween = nil end
+	stopMovementInputs()
+	clearCameraLockTarget()
+	cancelElfTween()
 	if noclipConn then noclipConn:Disconnect() end
 end
 
@@ -1337,6 +1896,7 @@ local function collectElvesWithTween(token)
 			didAny = true
 			fastCollectElf(token, elf, rigs)
 			isCollecting = false
+			clearCameraLockTarget()
 			currentActionState = "HOLD"
 			refreshStatusUI()
 		end
@@ -1344,42 +1904,78 @@ local function collectElvesWithTween(token)
 	return didAny
 end
 
-local function collectSingleTicketSafe(token)
+local function collectAllVisualTickets(token)
 	local folder = getTicketFolder()
 	if not folder then return false end
 	local didAny, safetyCount = false, 0
-	while enabled and cycleToken == token and safetyCount < 60 do
+
+	while enabled and cycleToken == token and safetyCount < 120 do
 		if #getAllElvesList() > 0 then break end
+		folder = getTicketFolder()
+		if not folder then break end
+
 		local target = pickSafeTicket(folder)
 		if not target then break end
+
+		local firstPos = getCollectibleData(target)
+		if not firstPos then
+			ticketRetryCooldown[target] = os.clock() + CONFIG.TARGET_COOLDOWN_SEC
+			continue
+		end
+
 		safetyCount += 1
 		isCollecting = true
 		currentActionState = "FARM TICKET"
+		setCameraLockTarget(target, firstPos)
 		refreshStatusUI()
 		cancelBaseTween()
+		enforceMinWalkSpeed()
 		didAny = true
+
+		telePos(firstPos + Vector3.new(0, CONFIG.TICKET_TELE_OFFSET_Y, 0))
+
 		local startTime = os.clock()
 		local skippedByNextbot = false
-		while enabled and cycleToken == token and target.Parent == folder and (os.clock() - startTime) < CONFIG.TICKET_MAX_WAIT do
+
+		while enabled and cycleToken == token and not isTicketGone(target, folder) and (os.clock() - startTime) < CONFIG.TICKET_MAX_WAIT do
+			local root = getRoot()
 			local curPos, curPart, curPrompt, curClick = getCollectibleData(target)
-			if not curPos then break end
+			if not root or not curPos then break end
+
+			setCameraLockTarget(target, curPos)
+
 			if getNearestNextbot(curPos) <= CONFIG.FARM_DANGER_RADIUS then
 				skippedByNextbot = true
 				deferredTickets[target] = os.clock() + CONFIG.TARGET_COOLDOWN_SEC
 				break
 			end
-			telePos(curPos + Vector3.new(0, 0.8, 0))
-			triggerCollect(getRoot(), target, curPart, curPrompt, curClick)
+
+			local dest = curPos + Vector3.new(0, CONFIG.TICKET_TELE_OFFSET_Y, 0)
+			if (root.Position - dest).Magnitude > 0.6 then
+				telePos(dest)
+			else
+				root.AssemblyLinearVelocity = Vector3.zero
+			end
+			triggerCollect(root, target, curPart, curPrompt, curClick)
 			task.wait(CONFIG.TICKET_STEP_WAIT)
 		end
+
+		if not skippedByNextbot and not isTicketGone(target, folder) then
+			ticketRetryCooldown[target] = os.clock() + CONFIG.TARGET_COOLDOWN_SEC
+		end
+
+		clearCameraLockTarget()
 		isCollecting = false
 		currentActionState = "HOLD"
 		refreshStatusUI()
-		if enabled and cycleToken == token and not skippedByNextbot then
+
+		if CONFIG.RETURN_BASE_AFTER_TICKET and not skippedByNextbot then
+			currentBaseIndex = (currentBaseIndex % CONFIG.BASE_COUNT) + 1
 			telePos(getBaseSpot(currentBaseIndex))
 			task.wait(CONFIG.TICKET_HOLD_PULSE)
 		end
 	end
+
 	return didAny
 end
 
@@ -1387,12 +1983,14 @@ local function startTicketLoop(token)
 	task.spawn(function()
 		while enabled and cycleToken == token do
 			local didAny = false
-			if collectSingleTicketSafe(token) then didAny = true end
+			if collectAllVisualTickets(token) then didAny = true end
 			if collectElvesWithTween(token) then didAny = true end
 			if didAny and enabled and cycleToken == token then
 				isCollecting = false
+				clearCameraLockTarget()
 				currentActionState = "HOLD"
 				refreshStatusUI()
+				currentBaseIndex = (currentBaseIndex % CONFIG.BASE_COUNT) + 1
 				telePos(getBaseSpot(currentBaseIndex))
 			end
 			task.wait(CONFIG.IDLE_CHECK_WAIT)
@@ -1411,7 +2009,9 @@ local function activateAutoTickets()
 	cycleToken += 1
 	local token = cycleToken
 	isCollecting = false
+	clearCameraLockTarget()
 	currentActionState = "HOLD"
+	enforceMinWalkSpeed()
 	setUIState(true)
 	ensureCircleBases()
 	startBasePatrolLoop(token)
@@ -1428,10 +2028,11 @@ local function toggleAutoTickets()
 	else
 		cycleToken += 1
 		isCollecting = false
+		clearCameraLockTarget()
 		currentActionState = "INACTIVE"
-		setFakeMovement(false)
+		stopMovementInputs()
 		cancelBaseTween()
-		if activeElfTween then pcall(function() activeElfTween:Cancel() end); activeElfTween = nil end
+		cancelElfTween()
 		setUIState(false)
 	end
 end
@@ -1463,48 +2064,14 @@ Btn.MouseButton1Click:Connect(toggleAutoTickets)
 TopDiscordBtn.MouseButton1Click:Connect(copyAndJoinDiscord)
 
 LocalPlayer.CharacterAdded:Connect(function()
+	task.wait(0.6)
+	enforceMinWalkSpeed()
 	if enabled then
-		task.wait(0.6)
-		if enabled then activateAutoTickets() end
-	end
-end)
-
--- Áp dụng trạng thái bật/tắt mặc định từ getgenv().Z01_Config
-task.defer(function()
-	if CONFIG.DEFAULT_ANTI_LAG then setAntiLagState(true) end
-	if CONFIG.DEFAULT_CLEAR_VISION then setClearVisionState(true) end
-	if CONFIG.DEFAULT_ESP then setEspState(true) end
-	if CONFIG.DEFAULT_AUTO_TICKETS then
-		enabled = true
 		activateAutoTickets()
 	end
 end)
 
--- Auto Respawn chạy ngầm (không UI/Button)
 do
-	local Players = game:GetService("Players")
-	local ReplicatedStorage = game:GetService("ReplicatedStorage")
-	local CoreGui = game:GetService("CoreGui")
-
-	local LocalPlayer = Players.LocalPlayer
-	local cfg = (getgenv and type(getgenv().Z01_Config) == "table") and getgenv().Z01_Config or {}
-	local respawnEnabled = (cfg.DEFAULT_AUTO_RESPAWN ~= false)
-	local checkInterval = cfg.RESPAWN_CHECK_INTERVAL or 0.25
-	local respawnCooldown = cfg.RESPAWN_COOLDOWN or 0.6
-
-	pcall(function()
-		local parentGui = (gethui and gethui()) or CoreGui or LocalPlayer:FindFirstChild("PlayerGui")
-		local oldUi = parentGui and parentGui:FindFirstChild("Z01_AutoRespawnUI")
-		if oldUi then oldUi:Destroy() end
-	end)
-
-	if getgenv then
-		if getgenv().Z01_AutoRespawnThread then
-			pcall(function() task.cancel(getgenv().Z01_AutoRespawnThread) end)
-			getgenv().Z01_AutoRespawnThread = nil
-		end
-	end
-
 	local setPlayerModeRemote = nil
 	local function getSetPlayerMode()
 		if setPlayerModeRemote and setPlayerModeRemote.Parent then
@@ -1519,25 +2086,19 @@ do
 		return nil
 	end
 
-	local function triggerRespawn()
-		local remote = getSetPlayerMode()
-		if remote then
-			pcall(function()
-				remote:FireServer(true)
-			end)
-		end
-	end
-
-	local thread = task.spawn(function()
-		while task.wait(checkInterval) do
-			if respawnEnabled then
+	local respawnThread = task.spawn(function()
+		while task.wait(CONFIG.RESPAWN_CHECK_INTERVAL) do
+			if CONFIG.AUTO_RESPAWN then
 				local char = LocalPlayer.Character
 				if char then
 					local isDowned = char:GetAttribute("Downed")
 					local hum = char:FindFirstChildOfClass("Humanoid")
 					if isDowned == true or (hum and hum.Health <= 0) then
-						triggerRespawn()
-						task.wait(respawnCooldown)
+						local remote = getSetPlayerMode()
+						if remote then
+							pcall(function() remote:FireServer(true) end)
+						end
+						task.wait(CONFIG.RESPAWN_COOLDOWN)
 					end
 				end
 			end
@@ -1545,6 +2106,6 @@ do
 	end)
 
 	if getgenv then
-		getgenv().Z01_AutoRespawnThread = thread
+		getgenv().Z01_AutoRespawnThread = respawnThread
 	end
 end
