@@ -173,6 +173,32 @@ else
 	end)
 end
 
+local function z01_toColor3(val, fallback)
+	if typeof and typeof(val) == "Color3" then
+		return val
+	end
+	if type(val) == "table" then
+		local r = tonumber(val.R or val.r or val[1]) or 130
+		local g = tonumber(val.G or val.g or val[2]) or 232
+		local b = tonumber(val.B or val.b or val[3]) or 255
+		if r <= 1 and g <= 1 and b <= 1 then
+			return Color3.new(r, g, b)
+		end
+		return Color3.fromRGB(math.clamp(r, 0, 255), math.clamp(g, 0, 255), math.clamp(b, 0, 255))
+	end
+	if type(val) == "string" then
+		local hex = val:gsub("#", "")
+		if #hex == 6 and hex:match("^%x+$") then
+			return Color3.fromRGB(
+				tonumber(hex:sub(1, 2), 16),
+				tonumber(hex:sub(3, 4), 16),
+				tonumber(hex:sub(5, 6), 16)
+			)
+		end
+	end
+	return fallback
+end
+
 local C_BG = Color3.fromRGB(11, 15, 24)
 local C_PANEL = Color3.fromRGB(19, 25, 38)
 local C_PANEL_DARK = Color3.fromRGB(15, 20, 31)
@@ -186,7 +212,7 @@ local C_DISCORD_BORDER = Color3.fromRGB(138, 154, 230)
 local C_SNOW = Color3.fromRGB(245, 250, 255)
 local C_SUB = Color3.fromRGB(145, 165, 192)
 local C_VER = Color3.fromRGB(112, 128, 152)
-local C_RAIL = normalizeColor3(CONFIG.RAIL_COLOR_OVERRIDE, C_ICE)
+local C_RAIL = z01_toColor3(CONFIG and CONFIG.RAIL_COLOR_OVERRIDE, C_ICE)
 
 local function colorToHex(c)
 	return string.format("#%02X%02X%02X", math.round(c.R * 255), math.round(c.G * 255), math.round(c.B * 255))
