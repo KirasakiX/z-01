@@ -1,5 +1,5 @@
--- ==================== Z-01 HUB v1.65 ====================
--- Fix: Local limit, New Year Event, Timer, Ball/Gift Logic
+-- ==================== Z-01 HUB v1.65 (FINAL FIX) ====================
+-- Fix: UTF-8 encoding, Status bar update, New Year Event logic
 
 local Z01 = {CONFIG={}, Services={}, Helpers={}, Colors={}, UI={}, State={}}
 
@@ -281,7 +281,8 @@ do
     local BadgeTextConstraint = Instance.new("UITextSizeConstraint"); BadgeTextConstraint.MinTextSize = 6; BadgeTextConstraint.MaxTextSize = 8.5; BadgeTextConstraint.Parent = BadgeText
 
     local MinBtn = Instance.new("TextButton"); MinBtn.Name = "MinimizeBtn"; MinBtn.LayoutOrder = 3
-    MinBtn.Size = UDim2.new(0, 26, 0, 26); MinBtn.BackgroundColor3 = Colors.C_PANEL; MinBtn.Text = "\u{2014}"
+    MinBtn.Size = UDim2.new(0, 26, 0, 26); MinBtn.BackgroundColor3 = Colors.C_PANEL
+    MinBtn.Text = "\u{2014}"  -- FIX: Unicode em dash
     MinBtn.Font = Enum.Font.GothamBold; MinBtn.TextSize = 14; MinBtn.TextColor3 = Colors.C_SNOW
     MinBtn.AutoButtonColor = false; MinBtn.Active = true; MinBtn.ZIndex = 17; MinBtn.Parent = HeaderRight
     Instance.new("UICorner", MinBtn).CornerRadius = UDim.new(0, 7)
@@ -293,7 +294,7 @@ do
 
     local MetaRow = Instance.new("Frame"); MetaRow.Size = UDim2.new(1, 0, 0, 16); MetaRow.BackgroundTransparency = 1; MetaRow.ZIndex = 12; MetaRow.Parent = BodyFrame
     local MetaLbl = Instance.new("TextLabel"); MetaLbl.Size = UDim2.new(1, 0, 1, 0); MetaLbl.BackgroundTransparency = 1; MetaLbl.RichText = true
-    MetaLbl.Text = string.format('FPS --  \u{2022}  PING --ms  \u{2022}  <font color="%s">INACTIVE</font>', Helpers.colorToHex(Colors.C_GRAY_STATUS))
+    MetaLbl.Text = string.format('FPS --  \u{2022}  PING --ms  \u{2022}  <font color="%s">INACTIVE</font>', Helpers.colorToHex(Colors.C_GRAY_STATUS))  -- FIX: Unicode bullet
     MetaLbl.Font = Enum.Font.GothamBold; MetaLbl.TextSize = 10; MetaLbl.TextColor3 = Colors.C_SUB; MetaLbl.TextXAlignment = Enum.TextXAlignment.Left; MetaLbl.ZIndex = 12; MetaLbl.Parent = MetaRow
 
     local StatsRow = Instance.new("Frame"); StatsRow.Name = "StatsRow"; StatsRow.Position = UDim2.new(0, 0, 0, 18)
@@ -411,15 +412,23 @@ do
     local newYearCountdown = 0
     local serverPlayerCount = 0
 
+    -- FIX: refreshStatusUI luôn ưu tiên currentActionState khi đang farm
     local function refreshStatusUI()
-        local status = currentActionState
-        if not enabled then status = "INACTIVE" end
+        local status = "INACTIVE"
+        if enabled then
+            if isCollecting and currentActionState ~= "" and currentActionState ~= "HOLD" then
+                status = currentActionState
+            elseif currentActionState == "AUTO NEW YEAR EVENT" then
+                status = "AUTO NEW YEAR EVENT"
+            else
+                status = "HOLD"
+            end
+        end
         local fpsStr = lastFps > 0 and tostring(lastFps) or "--"
         local pingStr = lastPingMs > 0 and (tostring(lastPingMs) .. "ms") or "--ms"
         local statusColor = Colors.C_GRAY_STATUS
         if status == "AUTO NEW YEAR EVENT" then statusColor = Colors.C_GOLD
-        elseif status == "FARM TICKET" or status == "COLLECT ELF" then statusColor = Colors.C_ICE
-        elseif status == "HOLD" then statusColor = Colors.C_ICE
+        elseif status == "FARM TICKET" or status == "COLLECT ELF" or status == "HOLD" then statusColor = Colors.C_ICE
         end
         UI.MetaLbl.Text = string.format('FPS %s  \u{2022}  PING %s  \u{2022}  <font color="%s">%s</font>', fpsStr, pingStr, Helpers.colorToHex(statusColor), status)
         UI.BadgeText.Text = status; UI.BadgeText.TextColor3 = statusColor
@@ -1362,6 +1371,7 @@ do
         Z01.State.currentActionState = "AUTO NEW YEAR EVENT"; Z01.State.refreshStatusUI()
     end
 
+    -- FIX: collectGiftsWithSpam luôn set status = "AUTO NEW YEAR EVENT"
     local function collectGiftsWithSpam(token)
         local rawTickets = getRawTicketsFolder(); if not rawTickets then return false end
         local didAny = false; local stepIndex = 0; local lastJump = 0
@@ -1376,7 +1386,9 @@ do
                 end
             end
             if not target or not targetPos then break end
-            didAny = true; Z01.State.isCollecting = true; Z01.State.currentActionState = "AUTO NEW YEAR EVENT"; setCameraLockTarget(target, targetPos); Z01.State.refreshStatusUI(); cancelBaseTween(); Helpers.enforceMinWalkSpeed()
+            didAny = true; Z01.State.isCollecting = true
+            Z01.State.currentActionState = "AUTO NEW YEAR EVENT"  -- FIX: set status ngay
+            setCameraLockTarget(target, targetPos); Z01.State.refreshStatusUI(); cancelBaseTween(); Helpers.enforceMinWalkSpeed()
             local spamStart = os.clock()
             while Z01.State.enabled and cycleToken == token and not isTicketGone(target, rawTickets) and (os.clock() - spamStart) < CONFIG.GIFT_SPAM_DURATION do
                 root = getRoot(); local curPos, curPart, curPrompt, curClick = getCollectibleData(target)
@@ -1398,7 +1410,9 @@ do
         local ballCore = getBallCore(); if not ballCore then return false end
         if (os.clock() - lastBallKickTime) < CONFIG.BALL_COOLDOWN_SEC then return false end
         local root = getRoot(); if not root then return false end
-        lastBallKickTime = os.clock(); Z01.State.isCollecting = true; Z01.State.currentActionState = "AUTO NEW YEAR EVENT"; setCameraLockTarget(ballCore, ballCore.Position); Z01.State.refreshStatusUI(); cancelBaseTween(); Helpers.enforceMinWalkSpeed()
+        lastBallKickTime = os.clock(); Z01.State.isCollecting = true
+        Z01.State.currentActionState = "AUTO NEW YEAR EVENT"  -- FIX: set status ngay
+        setCameraLockTarget(ballCore, ballCore.Position); Z01.State.refreshStatusUI(); cancelBaseTween(); Helpers.enforceMinWalkSpeed()
         telePos(ballCore.Position + Vector3.new(0, 0.5, 0)); triggerCollect(root, ballCore, ballCore, nil, nil); task.wait(0.25)
         local waitEnd = os.clock() + 1.2; local collectedGift = false
         while Z01.State.enabled and cycleToken == token and os.clock() < waitEnd do
@@ -1420,7 +1434,7 @@ do
             local firstPos = getCollectibleData(target)
             if not firstPos then ticketRetryCooldown[target] = os.clock() + CONFIG.TARGET_COOLDOWN_SEC; continue end
             safetyCount += 1; Z01.State.isCollecting = true
-            Z01.State.currentActionState = isGiftObject(target) and "AUTO NEW YEAR EVENT" or "FARM TICKET"
+            Z01.State.currentActionState = isGiftObject(target) and "AUTO NEW YEAR EVENT" or "FARM TICKET"  -- FIX: set status ngay
             setCameraLockTarget(target, firstPos); Z01.State.refreshStatusUI(); cancelBaseTween(); Helpers.enforceMinWalkSpeed(); didAny = true
             telePos(firstPos + Vector3.new(0, CONFIG.TICKET_TELE_OFFSET_Y, 0))
             local startTime = os.clock(); local skippedByNextbot = false
