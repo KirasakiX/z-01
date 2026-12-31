@@ -237,16 +237,6 @@ CardBgImage.Visible = CONFIG.BG_IMAGE_ID ~= ""
 CardBgImage.ZIndex = 11
 CardBgImage.Parent = Card
 Instance.new("UICorner", CardBgImage).CornerRadius = UDim.new(0, 14)
-local HeaderBg = Instance.new("Frame")
-HeaderBg.Name = "HubTitleBackground"
-HeaderBg.Position = UDim2.new(0, 16, 0, 4)
-HeaderBg.Size = UDim2.new(1, -20, 0, 34)
-HeaderBg.BackgroundColor3 = C_BG
-HeaderBg.BackgroundTransparency = 0
-HeaderBg.BorderSizePixel = 0
-HeaderBg.ZIndex = 13
-HeaderBg.Parent = Card
-Instance.new("UICorner", HeaderBg).CornerRadius = UDim.new(0, 10)
 local Rail = Instance.new("Frame")
 Rail.Name = "LeftRail"
 Rail.Size = UDim2.new(0, 4, 1, -14)
@@ -578,11 +568,8 @@ local Btn, BtnStroke, BtnScale, BtnAccent, BtnFill = createActionButton("ToggleB
 local AntiLagBtn, AntiLagStroke, AntiLagScale, AntiLagAccent, AntiLagFill = createActionButton("AntiLagBtn", 2, 36, C_ICE, C_ICE_FILL, CONFIG.ANTILAG_OFF_TEXT)
 local VisionBtn, VisionStroke, VisionScale, VisionAccent, VisionFill = createActionButton("VisionBtn", 3, 36, C_ICE, C_ICE_FILL, CONFIG.VISION_OFF_TEXT)
 local EspBtn, EspStroke, EspScale, EspAccent, EspFill = createActionButton("EspBtn", 4, 36, C_ICE, C_ICE_FILL, CONFIG.ESP_OFF_TEXT)
-
--- [MODIFIED] Thêm Button Timer (Order 5) và đổi màu HopServerBtn sang mặc định (C_ICE) thay vì C_RAIL (Order 6)
 local TimerBtn, TimerStroke, TimerScale, TimerAccent, TimerFill = createActionButton("TimerBtn", 5, 36, C_ICE, C_ICE_FILL, "TIMER : OFF")
 local HopServerBtn, HopServerStroke, HopServerScale, HopServerAccent, HopServerFill = createActionButton("HopServerBtn", 6, 36, C_ICE, C_ICE_FILL, CONFIG.HOP_BTN_TEXT)
-
 ActionScroll.CanvasSize = UDim2.new(0, 0, 0, ActionList.AbsoluteContentSize.Y + 8)
 ActionList:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
 ActionScroll.CanvasSize = UDim2.new(0, 0, 0, ActionList.AbsoluteContentSize.Y + 8)
@@ -602,7 +589,7 @@ bindPressAnim(Btn, BtnScale)
 bindPressAnim(AntiLagBtn, AntiLagScale)
 bindPressAnim(VisionBtn, VisionScale)
 bindPressAnim(EspBtn, EspScale)
-bindPressAnim(TimerBtn, TimerScale) -- [NEW]
+bindPressAnim(TimerBtn, TimerScale)
 bindPressAnim(HopServerBtn, HopServerScale)
 bindPressAnim(TopDiscordBtn, TopDiscordScale)
 local CardScale = Instance.new("UIScale")
@@ -866,7 +853,6 @@ HopServerBtn.MouseButton1Click:Connect(function()
 task.spawn(hopServer3Plus)
 end)
 
--- [NEW] TIMER LOGIC
 local timerGui = nil
 local timerEnabled = false
 local timerThread = nil
@@ -993,7 +979,6 @@ local function toggleTimer()
     end
 end
 TimerBtn.MouseButton1Click:Connect(toggleTimer)
--- [END NEW TIMER LOGIC]
 
 local function enforceMinWalkSpeed()
 local char = LocalPlayer.Character
@@ -1240,7 +1225,7 @@ end
 end
 end
 end
-end
+end -- [FIXED] Đóng hàm scanEntitiesESP
 local espConn = RunService.Heartbeat:Connect(function()
 if not espEnabled or tick() - lastEspTick < 0.2 then return end
 lastEspTick = tick()
@@ -1704,27 +1689,24 @@ end
 refreshStatusUI()
 end
 
--- [NEW] AUTO NEW YEAR EVENT LOGIC
 local function collectEventItems(token)
     local didAny = false
     local ticketsFolder = Workspace:FindFirstChild("Effects") and Workspace.Effects:FindFirstChild("Tickets")
-    
-    -- 1. Handle Ball Core (Đá bóng)
+
     local ballCore = nil
     local map = Workspace:FindFirstChild("Map")
     local parts = map and map:FindFirstChild("Parts")
     local ball = parts and parts:FindFirstChild("Ball")
     if ball then ballCore = ball:FindFirstChild("Core") end
-    
+
     if ballCore and ballCore.Parent then
         isCollecting = true
         currentActionState = "Auto New Year Event"
         refreshStatusUI()
-        
+
         local corePos = ballCore.Position
         telePos(corePos + Vector3.new(0, 2, 0))
-        
-        -- Spam WASD để đá bóng
+
         local kickTime = os.clock() + 1.5
         local step = 0
         while enabled and cycleToken == token and os.clock() < kickTime do
@@ -1735,28 +1717,25 @@ local function collectEventItems(token)
         stopMovementInputs()
         didAny = true
     end
-    
-    -- 2. Collect Gifts và child thứ 3 của Tickets
+
     if ticketsFolder then
         local targets = {}
         local children = ticketsFolder:GetChildren()
-        
-        -- Nhặt thêm child thứ 3
+
         if children[3] then
             table.insert(targets, children[3])
         end
-        
-        -- Nhặt tất cả vật phẩm tên là "Gift"
+
         for _, child in ipairs(children) do
             if child.Name == "Gift" and child ~= children[3] then
                 table.insert(targets, child)
             end
         end
-        
+
         for _, target in ipairs(targets) do
             if not enabled or cycleToken ~= token then break end
             if not target.Parent then continue end
-            
+
             local pos, part, prompt, click = getCollectibleData(target)
             if pos then
                 isCollecting = true
@@ -1764,9 +1743,8 @@ local function collectEventItems(token)
                 refreshStatusUI()
                 setCameraLockTarget(target, pos)
                 telePos(pos + Vector3.new(0, CONFIG.TICKET_TELE_OFFSET_Y, 0))
-                
+
                 local startTime = os.clock()
-                -- Tele lại kèm spam di chuyển để nhặt
                 while enabled and cycleToken == token and target.Parent and (os.clock() - startTime) < 2.0 do
                     local curPos = getCollectibleData(target)
                     if curPos then
@@ -1781,7 +1759,7 @@ local function collectEventItems(token)
             end
         end
     end
-    
+
     if didAny then
         isCollecting = false
         currentActionState = "HOLD"
@@ -1789,7 +1767,6 @@ local function collectEventItems(token)
     end
     return didAny
 end
--- [END NEW AUTO NEW YEAR EVENT LOGIC]
 
 local function startBasePatrolLoop(token)
 task.spawn(function()
@@ -1994,9 +1971,8 @@ task.spawn(function()
 while enabled and cycleToken == token do
 local didAny = false
 
--- [MODIFIED] Chạy thu thập sự kiện trước (New Year Event)
-if collectEventItems(token) then 
-    didAny = true 
+if collectEventItems(token) then
+    didAny = true
 end
 
 if collectAllVisualTickets(token) then didAny = true end
@@ -2115,3 +2091,4 @@ if getgenv then
 getgenv().Z01_AutoRespawnThread = respawnThread
 end
 end
+```[cite: 1]
